@@ -3,13 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>خدمة مدارس الأحد - كنيسة السيدة العذراء والشهيدة فيلومينا | سفراء المسيح V1.4</title>
+  <title>Felomina's Sunday School - كنيسة السيدة العذراء والشهيدة فيلومينا</title>
 
   <!-- PWA & Mobile App Meta Tags -->
   <meta name="theme-color" content="#0f2942" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="سفراء المسيح" />
+  <meta name="apple-mobile-web-app-title" content="Felomina's Sunday School" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <link rel="icon" type="image/png" sizes="512x512" href="./icon-512.png" />
   <link rel="manifest" href="./manifest.json" />
 
   <!-- Firebase v10.12.2 Compat SDKs (Offline Persistence + Atomic Conflict-Free Sync) -->
@@ -888,6 +892,12 @@
       if (state.currentScreen === 'splash') renderScreen();
     });
 
+    window.addEventListener('appinstalled', () => {
+      deferredInstallPrompt = null;
+      showToast('تم تثبيت تطبيق "Felomina\'s Sunday School" على موبايلك بنجاح 🎉', 'success');
+      if (state.currentScreen === 'splash') renderScreen();
+    });
+
     window.addEventListener('online', () => {
       window.updateCloudStatusUI(window.FirebaseBridge?.isConnected || false);
       showToast('عادت الشبكة! جاري مزامنة جميع التعديلات المحفوظة تلقائياً 🟢', 'success');
@@ -898,6 +908,10 @@
       showToast('أنت تعمل الآن في وضع أوفلاين — كل التعديلات تُحفظ بأمان وستُرفع عند عودة الشبكة 🟡', 'info');
     });
 
+    function isIOSDevice() {
+      return /iphone|ipad|ipod/i.test(window.navigator.userAgent || '');
+    }
+
     function triggerPWAInstall() {
       if (deferredInstallPrompt) {
         deferredInstallPrompt.prompt();
@@ -906,8 +920,50 @@
           renderScreen();
         });
       } else {
-        showToast('للتثبيت على الآيفون: اضغط مشاركة (Share) ثم Add to Home Screen 📲', 'info');
+        openInstallGuideModal();
       }
+    }
+
+    function openInstallGuideModal() {
+      const ios = isIOSDevice();
+      const modalRoot = document.getElementById('modal-root');
+      modalRoot.innerHTML = `
+        <div class="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center modal-backdrop" onclick="closeModal(event)">
+          <div class="bg-white w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl p-5 bottom-sheet shadow-2xl space-y-4 text-xs" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2.5">
+                ${getSofaraaLogoSVG('w-12 h-12')}
+                <div>
+                  <h3 class="text-sm font-black text-royal-950">تثبيت تطبيق "Felomina's Sunday School"</h3>
+                  <p class="text-[11px] text-slate-500 font-bold">ليظهر بهذا الاسم على شاشة الموبايل</p>
+                </div>
+              </div>
+              <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center">
+                <i data-lucide="x" class="w-4 h-4"></i>
+              </button>
+            </div>
+
+            <div class="bg-blue-50 border border-blue-200 rounded-2xl p-3.5 space-y-2 ${ios ? 'opacity-75' : 'ring-2 ring-royal-700/20'}">
+              <h4 class="font-black text-royal-950">🤖 أندرويد (Google Chrome):</h4>
+              <p class="font-semibold text-slate-700 leading-relaxed">
+                اضغط على قائمة المتصفح (الثلاث نقط ⋮ بالأعلى) ثم اختر <b>"تثبيت التطبيق" (Install app)</b> أو <b>"إضافة إلى الشاشة الرئيسية"</b> وسيظهر باسم <b>Felomina's Sunday School</b>.
+              </p>
+            </div>
+
+            <div class="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 space-y-2 ${ios ? 'ring-2 ring-amber-500/30' : ''}">
+              <h4 class="font-black text-amber-950">🍎 آيفون (Safari):</h4>
+              <p class="font-semibold text-slate-700 leading-relaxed">
+                اضغط على زر المشاركة (<b>Share ⬆️</b>) في شريط Safari، ثم انزل واختر <b>"إضافة إلى الصفحة الرئيسية" (Add to Home Screen)</b> ثم <b>Add</b>.
+              </p>
+            </div>
+
+            <button onclick="closeModal()" class="w-full bg-royal-900 text-white font-extrabold py-3 rounded-2xl">
+              فهمت، شكراً
+            </button>
+          </div>
+        </div>
+      `;
+      if (window.lucide) lucide.createIcons();
     }
 
     function loadState() {
@@ -1413,13 +1469,18 @@
 
             ${!isStandalone ? `
               <button onclick="triggerPWAInstall()"
-                class="w-full bg-white/10 hover:bg-white/15 border border-white/15 text-blue-100 font-bold text-xs py-2.5 px-4 rounded-xl flex items-center justify-center gap-1.5 transition">
+                class="w-full bg-white/10 hover:bg-white/15 border border-gold-400/35 text-gold-200 font-extrabold text-xs py-2.5 px-4 rounded-xl flex items-center justify-center gap-1.5 transition">
                 <i data-lucide="smartphone" class="w-4 h-4 text-gold-400"></i>
-                <span>تثبيت التطبيق على شاشة الموبايل</span>
+                <span>${deferredInstallPrompt ? 'تثبيت "Felomina\'s Sunday School" على الموبايل الآن' : 'طريقة تثبيت التطبيق على الموبايل (أندرويد / آيفون)'}</span>
               </button>
-            ` : ''}
+            ` : `
+              <span class="inline-flex items-center gap-1 text-[11px] font-extrabold text-emerald-300 bg-emerald-500/15 border border-emerald-400/30 px-3 py-1 rounded-full">
+                <i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i>
+                <span>مثبّت على جهازك باسم Felomina's Sunday School</span>
+              </span>
+            `}
 
-            <span class="block text-[10px] text-slate-400 font-bold tracking-wider">${APP_VERSION} • يعمل أوفلاين وأونلاين</span>
+            <span class="block text-[10px] text-slate-400 font-bold tracking-wider">${APP_VERSION} • Felomina's Sunday School</span>
           </div>
         </div>
       `;
@@ -2360,8 +2421,8 @@
     // ==========================================
     function getCurrentMonthBirthdays() {
       const now = new Date();
-      const currentMonth = now.getMonth() + 1; // 1..12
-      const todayDay = now.getDate(); // 1..31
+      const currentMonth = now.getMonth() + 1;
+      const todayDay = now.getDate();
       const results = [];
 
       state.students.forEach(st => {
@@ -2372,7 +2433,7 @@
         const m = parseInt(parts[1], 10);
         const d = parseInt(parts[2], 10);
         if (m === currentMonth && d >= 1 && d <= 31) {
-          const dayDiff = d - todayDay; // 0 = today, positive = upcoming, negative = passed earlier this month
+          const dayDiff = d - todayDay;
           const priorityRank = dayDiff >= 0 ? dayDiff : (100 + Math.abs(dayDiff));
           results.push({
             id: st.id,
@@ -2820,7 +2881,6 @@
               ` : ''}
 
               ${adminPanelState.tab === 'fields' ? `
-                <!-- DYNAMIC FIELDS MANAGER FOR STUDENTS (دفعة واحدة لكل المخدومين) -->
                 <div class="bg-white rounded-2xl p-3.5 border border-blue-200 space-y-3">
                   <div class="flex items-center justify-between">
                     <h4 class="font-black text-royal-900">👦 حقول بيانات المخدومين (تطبق تلقائياً على الكل)</h4>
@@ -2869,7 +2929,6 @@
                   </div>
                 </div>
 
-                <!-- DYNAMIC FIELDS MANAGER FOR SERVANTS (دفعة واحدة لكل الخدام) -->
                 <div class="bg-white rounded-2xl p-3.5 border border-gold-300 space-y-3">
                   <div class="flex items-center justify-between">
                     <h4 class="font-black text-amber-950">🙏 حقول بيانات الخدام (تطبق تلقائياً على الكل)</h4>
@@ -3093,7 +3152,6 @@
       `;
     }
 
-    // Dynamic Fields Admin Actions
     function getFieldTypeArabicLabel(type) {
       if (type === 'date') return 'تاريخ (ميلاد / مناسبة)';
       if (type === 'number') return 'رقم';
@@ -3182,7 +3240,6 @@
       showToast('تم حذف الـ Field بنجاح', 'info');
     }
 
-    // Point Items & Streak Admin Actions
     function updatePointItemMeta(itemId, key, val) {
       const item = state.pointItems.find(i => i.id === itemId);
       if (!item) return;
@@ -3295,7 +3352,6 @@
       showToast('تمت إضافة قاعدة المواظبة الجديدة ✅', 'success');
     }
 
-    // Servant Self-Profile Modal
     function openServantSelfProfileModal(servantId) {
       const srv = state.servants.find(s => s.id === servantId);
       if (!srv) return;
