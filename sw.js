@@ -1,4 +1,4 @@
-const CACHE_NAME = 'haram-city-sofaraa-v1.2';
+const CACHE_NAME = 'haram-city-felomina-v1.6';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -24,7 +24,7 @@ self.addEventListener('activate', (event) => {
 
 // استراتيجية ذكية:
 // - استثناء طلبات قاعدة بيانات Firebase الحية (لأن Firebase يدير طابور الأوفلاين الخاص به تلقائياً)
-// - تخزين ملفات التطبيق والخطوط والأيقونات تلقائياً لتعمل 100% أوفلاين عند ضعف الشبكة
+// - تخزين ملفات التطبيق والصور والأيقونات تلقائياً لتعمل 100% أوفلاين عند ضعف الشبكة
 self.addEventListener('fetch', (event) => {
   const url = event.request.url;
 

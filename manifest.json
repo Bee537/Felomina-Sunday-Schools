@@ -1,10 +1,10 @@
 {
   "name": "Felomina's Sunday School - كنيسة السيدة العذراء والشهيدة فيلومينا",
   "short_name": "Felomina's Sunday School",
-  "description": "تطبيق متابعة الحضور والنقاط والافتقاد لخدمة إعدادي - كنيسة السيدة العذراء والشهيدة فيلومينا هرم سيتي",
+  "description": "تطبيق خدمة مدارس الأحد - كنيسة السيدة العذراء والشهيدة فيلومينا هرم سيتي",
   "start_url": "./index.html",
   "scope": "./",
-  "id": "felominas-sunday-school-haram-city",
+  "id": "./index.html",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#091a2c",
@@ -13,16 +13,46 @@
   "dir": "rtl",
   "icons": [
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='44' fill='%230f2942'/%3E%3Ccircle cx='96' cy='96' r='82' fill='%23163a5f' stroke='%23c59b27' stroke-width='6'/%3E%3Cpath d='M96 38 V118 M64 70 H128' stroke='%23eab308' stroke-width='11' stroke-linecap='round'/%3E%3Crect x='24' y='118' width='144' height='34' rx='12' fill='%23c59b27'/%3E%3Ctext x='96' y='140' text-anchor='middle' fill='%23091a2c' font-family='sans-serif' font-size='17' font-weight='900'%3E%D8%B3%D9%81%D8%B1%D8%A7%D8%A1 %D8%A7%D9%84%D9%85%D8%B3%D9%8A%D8%AD%3C/text%3E%3C/svg%3E",
+      "src": "./icon-192.png",
       "sizes": "192x192",
-      "type": "image/svg+xml",
+      "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%230f2942'/%3E%3Ccircle cx='256' cy='256' r='220' fill='%23163a5f' stroke='%23c59b27' stroke-width='14'/%3E%3Cpath d='M256 105 V315 M175 190 H337' stroke='%23eab308' stroke-width='28' stroke-linecap='round'/%3E%3Crect x='76' y='310' width='360' height='84' rx='28' fill='%23c59b27'/%3E%3Ctext x='256' y='364' text-anchor='middle' fill='%23091a2c' font-family='sans-serif' font-size='44' font-weight='900'%3E%D8%B3%D9%81%D8%B1%D8%A7%D8%A1 %D8%A7%D9%84%D9%85%D8%B3%D9%8A%D8%AD%3C/text%3E%3C/svg%3E",
+      "src": "./icon-512.png",
       "sizes": "512x512",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "تسجيل الحضور والنقاط",
+      "short_name": "الحضور",
+      "description": "فتح شاشة الحضور والنقاط لخدمة إعدادي",
+      "url": "./index.html",
+      "icons": [
+        {
+          "src": "./icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "./screenshot-mobile.png",
+      "sizes": "540x960",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "كنيسة السيدة العذراء والشهيدة فيلومينا - هرم سيتي"
     }
   ]
 }

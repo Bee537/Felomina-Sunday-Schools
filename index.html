@@ -11,9 +11,9 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Felomina's Sunday School" />
-  <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
-  <link rel="icon" type="image/png" sizes="512x512" href="./icon-512.png" />
+  <link id="dynamic-apple-icon" rel="apple-touch-icon" href="./icon-192.png" />
+  <link id="dynamic-favicon-192" rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <link id="dynamic-favicon-512" rel="icon" type="image/png" sizes="512x512" href="./icon-512.png" />
   <link rel="manifest" href="./manifest.json" />
 
   <!-- Firebase v10.12.2 Compat SDKs (Offline Persistence + Atomic Conflict-Free Sync) -->
@@ -173,9 +173,22 @@
     // ==========================================
     // 1. VERSION, STORAGE KEYS & CONFIG
     // ==========================================
-    const APP_VERSION = 'V1.4-261210';
-    const STORAGE_KEY = 'haram_city_sofaraa_almaseeh_v1_4';
+    const APP_VERSION = 'V1.6-261211';
+    const STORAGE_KEY = 'haram_city_sofaraa_almaseeh_v1_6';
+    const LEGACY_STORAGE_KEYS = [
+      'haram_city_sofaraa_almaseeh_v1_5',
+      'haram_city_sofaraa_almaseeh_v1_4'
+    ];
     const CLOUD_CONFIG_KEY = 'haram_city_firebase_cfg_v1_3';
+
+    const DEFAULT_SPLASH_VERSE = '✝️ "أَمَّا أَنْتَ فَاثْبُتْ عَلَى مَا تَعَلَّمْتَ وَأَيْقَنْتَ" (٢ تي ٣ : ١٤)';
+
+    const PRESET_VERSES = [
+      '✝️ "أَمَّا أَنْتَ فَاثْبُتْ عَلَى مَا تَعَلَّمْتَ وَأَيْقَنْتَ" (٢ تي ٣ : ١٤)',
+      '✝️ "كُنْ أَمِينًا إِلَى الْمَوْتِ فَسَأُعْطِيكَ إِكْلِيلَ الْحَيَاةِ" (رؤ ٢ : ١٠)',
+      '✝️ "إِذًا نَسْعَى كَسُفَرَاءَ عَنِ الْمَسِيحِ" (٢ كو ٥ : ٢٠)',
+      '✝️ "اِفْرَحُوا فِي الرَّبِّ كُلَّ حِينٍ، وَأَقُولُ أَيْضًا: افْرَحُوا" (في ٤ : ٤)'
+    ];
 
     const DEFAULT_FIREBASE_CONFIG = {
       apiKey: "AIzaSyBPtVHNpnpcYUn1amUCSVrl5vdawGHss28",
@@ -259,10 +272,18 @@
 
           const unsubStudents = studentsColRef.onSnapshot((querySnap) => {
             this._markOnline();
-            if (!querySnap.empty) {
-              const list = [];
-              querySnap.forEach(doc => list.push(doc.data()));
-              callbacks.onStudents(list);
+            const changes = querySnap.docChanges();
+            if (!querySnap.empty || changes.length > 0) {
+              const upserts = [];
+              const removedIds = [];
+              changes.forEach(ch => {
+                if (ch.type === 'removed') {
+                  removedIds.push(ch.doc.id);
+                } else {
+                  upserts.push(ch.doc.data());
+                }
+              });
+              callbacks.onStudents(upserts, removedIds);
             }
           }, (err) => this._handleFirestoreError(err));
 
@@ -319,6 +340,7 @@
           const batch = this.db.batch();
           const settingsRef = this.db.collection("sundayschool_v2_meta").doc("settings");
           batch.set(settingsRef, {
+            splashVerse: state.splashVerse,
             pointItems: state.pointItems,
             streakRules: state.streakRules,
             studentFields: state.studentFields,
@@ -344,7 +366,7 @@
         }
       },
 
-      atomicStudentMutation(studentId, { pointsDelta = 0, itemCountDeltas = {}, newLogs = [], newConfessionLogs = [], newBibleLogs = [], scalarFields = {} }) {
+      atomicStudentMutation(studentId, { pointsDelta = 0, itemCountDeltas = {}, newLogs = [], newConfessionLogs = [], newBibleLogs = [], newVisitationLogs = [], scalarFields = {} }) {
         if (!this.db) return;
         try {
           const FieldValue = firebase.firestore.FieldValue;
@@ -369,6 +391,9 @@
           }
           if (newBibleLogs.length > 0) {
             payload.bibleLog = FieldValue.arrayUnion(...newBibleLogs);
+          }
+          if (newVisitationLogs.length > 0) {
+            payload.visitationLog = FieldValue.arrayUnion(...newVisitationLogs);
           }
 
           stRef.set(payload, { merge: true }).catch(err => this._handleFirestoreError(err));
@@ -411,6 +436,7 @@
       pushSettingsMeta() {
         if (!this.db) return;
         this.db.collection("sundayschool_v2_meta").doc("settings").set({
+          splashVerse: state.splashVerse,
           pointItems: state.pointItems,
           streakRules: state.streakRules,
           studentFields: state.studentFields,
@@ -614,6 +640,9 @@
         bibleLog: [
           { id: 'bb-101', date: '2026-12-08', portion: 'إنجيل لوقا أصحاح 1 - 3', points: 10, byName: 'أ. كيرلس عادل' }
         ],
+        visitationLog: [
+          { id: 'vis-101', date: '2026-11-22', note: 'اتصال اطمئنان وتشجيع على مسابقة الألحان', byName: 'أ. كيرلس عادل' }
+        ],
         logs: [
           {
             id: 'log-101',
@@ -652,6 +681,7 @@
         itemCounts: { item_attendance: 3, item_liturgy: 2, item_confession: 2, item_bible: 5 },
         confessionLog: [],
         bibleLog: [],
+        visitationLog: [],
         logs: []
       },
       {
@@ -679,6 +709,7 @@
         itemCounts: { item_attendance: 2, item_liturgy: 3, item_confession: 2, item_bible: 2 },
         confessionLog: [],
         bibleLog: [],
+        visitationLog: [],
         logs: []
       },
       {
@@ -706,6 +737,7 @@
         itemCounts: { item_attendance: 4, item_liturgy: 3, item_confession: 1, item_bible: 1 },
         confessionLog: [],
         bibleLog: [],
+        visitationLog: [],
         logs: []
       },
       {
@@ -733,6 +765,9 @@
         itemCounts: { item_attendance: 1, item_liturgy: 1, item_confession: 1, item_bible: 0 },
         confessionLog: [],
         bibleLog: [],
+        visitationLog: [
+          { id: 'vis-102', date: '2026-12-03', note: 'تم الاتصال بولي الأمر والاطمئنان عليه بسبب امتحانات الشهر', byName: 'أ. بيشوي عماد' }
+        ],
         logs: []
       },
       {
@@ -763,6 +798,7 @@
         itemCounts: { item_attendance: 3, item_liturgy: 4, item_confession: 2, item_bible: 2 },
         confessionLog: [],
         bibleLog: [],
+        visitationLog: [],
         logs: []
       },
       {
@@ -793,6 +829,7 @@
         itemCounts: { item_attendance: 4, item_liturgy: 4, item_confession: 3, item_bible: 3 },
         confessionLog: [],
         bibleLog: [],
+        visitationLog: [],
         logs: []
       },
       {
@@ -823,6 +860,7 @@
         itemCounts: { item_attendance: 4, item_liturgy: 3, item_confession: 2, item_bible: 2 },
         confessionLog: [],
         bibleLog: [],
+        visitationLog: [],
         logs: []
       },
       {
@@ -852,6 +890,7 @@
         itemCounts: { item_attendance: 5, item_liturgy: 4, item_confession: 2, item_bible: 3 },
         confessionLog: [],
         bibleLog: [],
+        visitationLog: [],
         logs: []
       }
     ];
@@ -869,6 +908,7 @@
       selectedDate: new Date().toISOString().split('T')[0],
       searchQuery: '',
       studentFilter: 'all',
+      splashVerse: DEFAULT_SPLASH_VERSE,
       pointItems: JSON.parse(JSON.stringify(DEFAULT_POINT_ITEMS)),
       streakRules: JSON.parse(JSON.stringify(DEFAULT_STREAK_RULES)),
       studentFields: JSON.parse(JSON.stringify(DEFAULT_STUDENT_FIELDS)),
@@ -912,6 +952,15 @@
       return /iphone|ipad|ipod/i.test(window.navigator.userAgent || '');
     }
 
+    function escapeHTML(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     function triggerPWAInstall() {
       if (deferredInstallPrompt) {
         deferredInstallPrompt.prompt();
@@ -932,10 +981,10 @@
           <div class="bg-white w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl p-5 bottom-sheet shadow-2xl space-y-4 text-xs" onclick="event.stopPropagation()">
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-2.5">
-                ${getSofaraaLogoSVG('w-12 h-12')}
+                ${getChurchMainLogoSVG('w-12 h-12')}
                 <div>
                   <h3 class="text-sm font-black text-royal-950">تثبيت تطبيق "Felomina's Sunday School"</h3>
-                  <p class="text-[11px] text-slate-500 font-bold">ليظهر بهذا الاسم على شاشة الموبايل</p>
+                  <p class="text-[11px] text-slate-500 font-bold">بأيقونة السيدة العذراء والشهيدة فيلومينا</p>
                 </div>
               </div>
               <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center">
@@ -968,9 +1017,19 @@
 
     function loadState() {
       try {
-        const saved = localStorage.getItem(STORAGE_KEY);
+        let saved = localStorage.getItem(STORAGE_KEY);
+        if (!saved) {
+          for (const legacyKey of LEGACY_STORAGE_KEYS) {
+            const legacyVal = localStorage.getItem(legacyKey);
+            if (legacyVal) {
+              saved = legacyVal;
+              break;
+            }
+          }
+        }
         if (saved) {
           const parsed = JSON.parse(saved);
+          if (parsed.splashVerse) state.splashVerse = parsed.splashVerse;
           if (parsed.pointItems && parsed.pointItems.length) state.pointItems = parsed.pointItems;
           if (parsed.streakRules) state.streakRules = parsed.streakRules;
           if (parsed.studentFields && parsed.studentFields.length) state.studentFields = parsed.studentFields;
@@ -980,6 +1039,7 @@
           if (parsed.servantLogs) state.servantLogs = parsed.servantLogs;
           if (parsed.students) state.students = parsed.students;
           if (parsed.attendanceRecords) state.attendanceRecords = parsed.attendanceRecords;
+          saveLocalState();
         } else {
           saveLocalState();
         }
@@ -991,6 +1051,7 @@
     function saveLocalState() {
       try {
         const persistObj = {
+          splashVerse: state.splashVerse,
           pointItems: state.pointItems,
           streakRules: state.streakRules,
           studentFields: state.studentFields,
@@ -1024,6 +1085,7 @@
         if (cfg && window.FirebaseBridge) {
           window.FirebaseBridge.connect(cfg, {
             onSettings(remoteSettings) {
+              if (remoteSettings.splashVerse) state.splashVerse = remoteSettings.splashVerse;
               if (remoteSettings.pointItems) state.pointItems = remoteSettings.pointItems;
               if (remoteSettings.streakRules) state.streakRules = remoteSettings.streakRules;
               if (remoteSettings.studentFields) state.studentFields = remoteSettings.studentFields;
@@ -1033,7 +1095,10 @@
               saveLocalState();
               renderScreen();
             },
-            onStudents(remoteStudents) {
+            onStudents(remoteStudents, removedIds = []) {
+              if (removedIds.length > 0) {
+                state.students = state.students.filter(s => !removedIds.includes(s.id));
+              }
               remoteStudents.forEach(rst => {
                 if (Array.isArray(rst.logs)) {
                   rst.logs.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
@@ -1043,6 +1108,9 @@
                 }
                 if (Array.isArray(rst.bibleLog)) {
                   rst.bibleLog.sort((a, b) => new Date(b.date) - new Date(a.date));
+                }
+                if (Array.isArray(rst.visitationLog)) {
+                  rst.visitationLog.sort((a, b) => new Date(b.date) - new Date(a.date));
                 }
                 const idx = state.students.findIndex(s => s.id === rst.id);
                 if (idx !== -1) {
@@ -1151,8 +1219,82 @@
     }
 
     // ==========================================
-    // 4. COPTIC LOGOS
+    // 4. COPTIC LOGOS & PWA ICON GENERATOR (VIRGIN MARY & ST. PHILOMENA)
     // ==========================================
+    function getChurchMainLogoRawSVG(sizeAttr = 'width="512" height="512"', fontStack = "'Segoe UI', Tahoma, Arial, sans-serif") {
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" ${sizeAttr}>
+        <defs>
+          <radialGradient id="navyHaloBg" cx="50%" cy="45%" r="55%">
+            <stop offset="0%" stop-color="#1d4ed8"/>
+            <stop offset="55%" stop-color="#0f2942"/>
+            <stop offset="100%" stop-color="#090d16"/>
+          </radialGradient>
+          <linearGradient id="richGold" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#fef08a"/>
+            <stop offset="45%" stop-color="#c59b27"/>
+            <stop offset="100%" stop-color="#85640e"/>
+          </linearGradient>
+          <linearGradient id="maryMantle" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stop-color="#2563eb"/>
+            <stop offset="100%" stop-color="#0f2942"/>
+          </linearGradient>
+          <linearGradient id="philomenaRobe" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stop-color="#dc2626"/>
+            <stop offset="100%" stop-color="#991b1b"/>
+          </linearGradient>
+        </defs>
+        <rect width="320" height="320" fill="#091a2c"/>
+        <circle cx="160" cy="160" r="152" fill="url(#navyHaloBg)" stroke="url(#richGold)" stroke-width="6"/>
+        <circle cx="160" cy="160" r="141" fill="none" stroke="#fde68a" stroke-width="1.3" stroke-dasharray="5 4" opacity="0.7"/>
+        <path d="M58 58 Q160 22 262 58 L250 86 Q160 54 70 86 Z" fill="url(#richGold)"/>
+        <text x="160" y="65" text-anchor="middle" fill="#091a2c" font-family="${fontStack}" font-size="18.5" font-weight="900">
+          خدمة مدارس الأحد
+        </text>
+        <g transform="translate(160, 108)">
+          <circle cx="0" cy="0" r="24" fill="#fbbf24" opacity="0.16"/>
+          <path d="M0 -24 V24 M-20 -4 H20" stroke="url(#richGold)" stroke-width="7" stroke-linecap="round"/>
+          <circle cx="0" cy="-24" r="3.5" fill="#fef08a"/>
+          <circle cx="-20" cy="-4" r="3.5" fill="#fef08a"/>
+          <circle cx="20" cy="-4" r="3.5" fill="#fef08a"/>
+        </g>
+        <g transform="translate(106, 168)">
+          <circle cx="0" cy="-26" r="22" fill="#c59b27" fill-opacity="0.25" stroke="#fbbf24" stroke-width="2.5"/>
+          <path d="M-26 48 C-28 12 -18 -38 0 -38 C18 -38 28 12 26 48 Z" fill="url(#maryMantle)" stroke="#93c5fd" stroke-width="1.8"/>
+          <path d="M-12 -14 C-14 8 -14 30 -12 48 M12 -14 C14 8 14 30 12 48" stroke="#fbbf24" stroke-width="1.5" fill="none"/>
+          <ellipse cx="0" cy="-22" rx="9" ry="11" fill="#fde68a"/>
+          <circle cx="-3" cy="-23" r="1" fill="#1e293b"/>
+          <circle cx="3" cy="-23" r="1" fill="#1e293b"/>
+          <path d="M-2.5 -17 Q0 -15 2.5 -17" stroke="#92400e" stroke-width="1.2" fill="none" stroke-linecap="round"/>
+          <circle cx="0" cy="-33" r="2.2" fill="#fef08a"/>
+          <path d="M-4 8 L0 -2 L4 8 Z" fill="#fde68a"/>
+          <rect x="-34" y="46" width="68" height="17" rx="8" fill="#0f2942" stroke="#fbbf24" stroke-width="1"/>
+          <text x="0" y="58" text-anchor="middle" fill="#fef3c7" font-family="${fontStack}" font-size="9.5" font-weight="800">السيدة العذراء</text>
+        </g>
+        <g transform="translate(214, 168)">
+          <circle cx="0" cy="-26" r="22" fill="#c59b27" fill-opacity="0.25" stroke="#fbbf24" stroke-width="2.5"/>
+          <path d="M-24 48 C-26 12 -16 -36 0 -36 C16 -36 26 12 24 48 Z" fill="url(#philomenaRobe)" stroke="#fca5a5" stroke-width="1.5"/>
+          <path d="M-13 -34 C-15 -14 -14 14 -12 48 L12 48 C14 14 15 -14 13 -34 Z" fill="#f8fafc" opacity="0.9"/>
+          <path d="M-10 -34 Q0 -39 10 -34" stroke="#fbbf24" stroke-width="3" fill="none" stroke-linecap="round"/>
+          <ellipse cx="0" cy="-22" rx="8.5" ry="10.5" fill="#fde68a"/>
+          <circle cx="-3" cy="-23" r="1" fill="#1e293b"/>
+          <circle cx="3" cy="-23" r="1" fill="#1e293b"/>
+          <path d="M-2 -17 Q0 -15.5 2 -17" stroke="#92400e" stroke-width="1.2" fill="none" stroke-linecap="round"/>
+          <path d="M14 44 Q24 14 18 -14" stroke="#34d399" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+          <path d="M18 -6 L24 -10 M19 2 L26 -2 M18 10 L25 6 M17 18 L24 14" stroke="#6ee7b7" stroke-width="1.8" stroke-linecap="round"/>
+          <path d="M-12 2 V16 M-17 7 H-7" stroke="#c59b27" stroke-width="2.4" stroke-linecap="round"/>
+          <rect x="-38" y="46" width="76" height="17" rx="8" fill="#991b1b" stroke="#fbbf24" stroke-width="1"/>
+          <text x="0" y="58" text-anchor="middle" fill="#fef3c7" font-family="${fontStack}" font-size="9.5" font-weight="800">الشهيدة فيلومينا</text>
+        </g>
+        <rect x="28" y="236" width="264" height="44" rx="16" fill="url(#richGold)" stroke="#ffffff" stroke-width="1.5"/>
+        <text x="160" y="255" text-anchor="middle" fill="#091a2c" font-family="${fontStack}" font-size="13.5" font-weight="900">
+          كنيسة السيدة العذراء والشهيدة فيلومينا
+        </text>
+        <text x="160" y="272" text-anchor="middle" fill="#0f2942" font-family="${fontStack}" font-size="11.5" font-weight="800">
+          هرم سيتي
+        </text>
+      </svg>`;
+    }
+
     function getChurchMainLogoSVG(sizeClass = "w-52 h-52") {
       if (state.customLogos.mainChurch) {
         return `<img src="${state.customLogos.mainChurch}" alt="لوجو خدمة مدارس الأحد" class="${sizeClass} rounded-full object-cover border-4 border-gold-400 shadow-[0_12px_30px_rgba(197,155,39,0.35)]" />`;
@@ -1229,6 +1371,132 @@
           </text>
         </svg>
       `;
+    }
+
+    function renderChurchLogoPngDataUrl(size) {
+      return new Promise((resolve) => {
+        if (state.customLogos.mainChurch) {
+          const customImg = new Image();
+          customImg.onload = () => {
+            const c = document.createElement('canvas');
+            c.width = size;
+            c.height = size;
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = '#091a2c';
+            ctx.fillRect(0, 0, size, size);
+            ctx.drawImage(customImg, 0, 0, size, size);
+            resolve(c.toDataURL('image/png'));
+          };
+          customImg.onerror = () => resolve('');
+          customImg.src = state.customLogos.mainChurch;
+          return;
+        }
+
+        const svgMarkup = getChurchMainLogoRawSVG(`width="${size}" height="${size}"`);
+        const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(svgBlob);
+        const img = new Image();
+        img.onload = () => {
+          const c = document.createElement('canvas');
+          c.width = size;
+          c.height = size;
+          const ctx = c.getContext('2d');
+          ctx.fillStyle = '#091a2c';
+          ctx.fillRect(0, 0, size, size);
+          ctx.drawImage(img, 0, 0, size, size);
+          URL.revokeObjectURL(url);
+          resolve(c.toDataURL('image/png'));
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(url);
+          resolve('');
+        };
+        img.src = url;
+      });
+    }
+
+    function renderMobileScreenshotPngDataUrl() {
+      return new Promise((resolve) => {
+        const w = 540;
+        const h = 960;
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+
+        const grad = ctx.createLinearGradient(0, 0, 0, h);
+        grad.addColorStop(0, '#091a2c');
+        grad.addColorStop(0.5, '#0f2942');
+        grad.addColorStop(1, '#020617');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+
+        ctx.fillStyle = '#eab308';
+        ctx.font = 'bold 24px Tahoma, Arial, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('خدمة مدارس الأحد', w / 2, 120);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 28px Tahoma, Arial, sans-serif';
+        ctx.fillText('كنيسة السيدة العذراء والشهيدة فيلومينا', w / 2, 660);
+
+        ctx.fillStyle = '#fde68a';
+        ctx.font = 'bold 22px Tahoma, Arial, sans-serif';
+        ctx.fillText('هرم سيتي • قطاع إعدادي (سفراء المسيح)', w / 2, 705);
+
+        renderChurchLogoPngDataUrl(380).then((logoUrl) => {
+          if (!logoUrl) {
+            resolve(c.toDataURL('image/png'));
+            return;
+          }
+          const logoImg = new Image();
+          logoImg.onload = () => {
+            ctx.drawImage(logoImg, (w - 380) / 2, 200, 380, 380);
+            resolve(c.toDataURL('image/png'));
+          };
+          logoImg.src = logoUrl;
+        });
+      });
+    }
+
+    async function downloadPwaIconPng(size) {
+      const dataUrl = await renderChurchLogoPngDataUrl(size);
+      if (!dataUrl) {
+        showToast('تعذر توليد الصورة، حاول مرة أخرى', 'warning');
+        return;
+      }
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `icon-${size}.png`;
+      a.click();
+      showToast(`تم تحميل icon-${size}.png بلوجو السيدة العذراء والشهيدة فيلومينا ✅`, 'success');
+    }
+
+    async function downloadPwaScreenshotPng() {
+      const dataUrl = await renderMobileScreenshotPngDataUrl();
+      if (!dataUrl) return;
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = 'screenshot-mobile.png';
+      a.click();
+      showToast('تم تحميل screenshot-mobile.png لملفات الـ PWA ✅', 'success');
+    }
+
+    async function applyDynamicChurchFavicons() {
+      try {
+        const icon192 = await renderChurchLogoPngDataUrl(192);
+        const icon512 = await renderChurchLogoPngDataUrl(512);
+        if (icon192) {
+          const fav192 = document.getElementById('dynamic-favicon-192');
+          const appleIcon = document.getElementById('dynamic-apple-icon');
+          if (fav192) fav192.href = icon192;
+          if (appleIcon) appleIcon.href = icon192;
+        }
+        if (icon512) {
+          const fav512 = document.getElementById('dynamic-favicon-512');
+          if (fav512) fav512.href = icon512;
+        }
+      } catch (e) {}
     }
 
     function getSofaraaLogoSVG(sizeClass = "w-24 h-24") {
@@ -1408,6 +1676,9 @@
     // ==========================================
     function navigateTo(screenName) {
       state.currentScreen = screenName;
+      if (screenName === 'login') {
+        state.showLoginPassword = false;
+      }
       renderScreen();
     }
 
@@ -1432,14 +1703,15 @@
     // ==========================================
     function renderSplashScreen() {
       const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+      const verseText = escapeHTML(state.splashVerse || DEFAULT_SPLASH_VERSE);
       return `
         <div class="flex-1 bg-gradient-to-b from-royal-950 via-royal-900 to-slate-950 text-white flex flex-col justify-between p-6 text-center relative overflow-hidden screen-enter">
           <div class="w-80 h-80 rounded-full bg-gold-500/10 blur-3xl absolute -top-20 -right-20 pointer-events-none"></div>
           <div class="w-80 h-80 rounded-full bg-blue-500/10 blur-3xl absolute -bottom-20 -left-20 pointer-events-none"></div>
 
           <div class="pt-2 z-10 space-y-2">
-            <span class="inline-block bg-white/10 border border-gold-400/30 text-gold-300 text-xs font-extrabold px-4 py-1.5 rounded-full">
-              ✝️ "أَمَّا أَنْتَ فَاثْبُتْ عَلَى مَا تَعَلَّمْتَ وَأَيْقَنْتَ" (٢ تي ٣ : ١٤)
+            <span class="inline-block bg-white/10 border border-gold-400/30 text-gold-300 text-xs font-extrabold px-4 py-1.5 rounded-full leading-relaxed">
+              ${verseText}
             </span>
           </div>
 
@@ -1580,7 +1852,7 @@
     }
 
     // ==========================================
-    // SCREEN 3: SERVANT LOGIN SCREEN
+    // SCREEN 3: SERVANT LOGIN SCREEN (SECURE)
     // ==========================================
     function getServantSubtitle(srv) {
       if (srv.role === 'admin') return 'الأدمن الأساسي - خدمة إعدادي';
@@ -1617,7 +1889,7 @@
                 </span>
                 <h3 class="text-base font-black text-slate-900 mt-1">أهلاً بك في خدمة إعدادي</h3>
                 <p class="text-[11px] text-slate-500 font-semibold leading-snug mt-0.5">
-                  اختر اسمك من القائمة ثم أدخل الرقم السري للدخول إلى الفصول
+                  اختر اسمك من القائمة ثم أدخل الرقم السري الخاص بك للدخول إلى الفصول
                 </p>
               </div>
             </div>
@@ -1656,18 +1928,23 @@
 
             <div class="bg-white rounded-3xl p-4 border border-slate-200 shadow-xs space-y-3">
               <div class="flex items-center justify-between">
-                <label class="text-xs font-black text-royal-900">2. الرقم السري لـ (${selectedSrv.name}):</label>
-                <span class="text-[10px] font-extrabold bg-blue-50 text-royal-800 px-2 py-0.5 rounded-md border border-blue-200">
-                  الرمز التجريبي: ${selectedSrv.password}
+                <label for="servant-login-password" class="text-xs font-black text-royal-900">
+                  2. الرقم السري لـ (${selectedSrv.name}):
+                </label>
+                <span class="text-[10px] font-extrabold bg-slate-100 text-slate-600 px-2 py-0.5 rounded-md border border-slate-200 flex items-center gap-1">
+                  <i data-lucide="lock" class="w-3 h-3 text-royal-800"></i>
+                  <span>حساب محمي</span>
                 </span>
               </div>
 
               <div class="relative">
-                <input type="${inputType}" id="servant-login-password" value="${selectedSrv.password}"
-                  placeholder="أدخل الرقم السري..."
+                <input type="${inputType}" id="servant-login-password" value=""
+                  autocomplete="current-password"
+                  placeholder="اكتب الرقم السري الخاص بك..."
                   onkeyup="if(event.key==='Enter') submitServantLogin()"
                   class="w-full bg-slate-50 border-2 border-slate-200 focus:border-royal-800 rounded-2xl py-3 px-4 pr-11 text-sm font-black text-slate-900 focus:outline-none transition" />
                 <button type="button" onclick="toggleLoginPasswordVisibility()"
+                  title="${state.showLoginPassword ? 'إخفاء الرقم السري' : 'إظهار الرقم السري'}"
                   class="w-9 h-9 rounded-xl text-slate-500 hover:text-slate-800 flex items-center justify-center absolute right-1.5 top-1/2 -translate-y-1/2">
                   <i data-lucide="${state.showLoginPassword ? 'eye-off' : 'eye'}" class="w-4 h-4"></i>
                 </button>
@@ -1686,22 +1963,38 @@
 
     function selectLoginServant(srvId) {
       state.selectedLoginServantId = srvId;
+      state.showLoginPassword = false;
       renderScreen();
+      setTimeout(() => {
+        document.getElementById('servant-login-password')?.focus();
+      }, 40);
     }
 
     function toggleLoginPasswordVisibility() {
+      const inputEl = document.getElementById('servant-login-password');
+      const currentTyped = inputEl ? inputEl.value : '';
       state.showLoginPassword = !state.showLoginPassword;
       renderScreen();
+      const restoredEl = document.getElementById('servant-login-password');
+      if (restoredEl) {
+        restoredEl.value = currentTyped;
+        restoredEl.focus();
+      }
     }
 
     function submitServantLogin() {
       const srv = state.servants.find(s => s.id === state.selectedLoginServantId) || state.servants[0];
       const enteredPass = (document.getElementById('servant-login-password')?.value || '').trim();
+      if (!enteredPass) {
+        showToast('من فضلك أدخل الرقم السري الخاص بك أولاً 🔒', 'warning');
+        return;
+      }
       if (enteredPass !== srv.password) {
-        showToast('الرقم السري غير صحيح — راجع الرمز التجريبي الظاهر بالاعلى ❌', 'warning');
+        showToast('الرقم السري غير صحيح — تأكد من الرقم السري الخاص بك ❌', 'warning');
         return;
       }
 
+      state.showLoginPassword = false;
       state.currentUserId = srv.id;
       if (srv.role === 'servant' && srv.assignedClass && CLASS_CATALOG[srv.assignedClass]) {
         state.activeClass = srv.assignedClass;
@@ -1738,7 +2031,7 @@
     }
 
     // ==========================================
-    // 8. SCREEN 4: PREP DASHBOARD (ATTENDANCE, STUDENTS, BIRTHDAYS, LEADERBOARD)
+    // 8. SCREEN 4: PREP DASHBOARD
     // ==========================================
     function renderDashboardScreen() {
       const user = getCurrentUser();
@@ -1947,6 +2240,18 @@
       return streakBonusTotal;
     }
 
+    function recalculateStudentAttendanceRate(student) {
+      const recordedDates = Object.keys(state.attendanceRecords || {});
+      if (!recordedDates.length) return student.attendanceRate || 90;
+      let attendedDays = 0;
+      recordedDates.forEach(d => {
+        if (state.attendanceRecords[d]?.[student.id]?.item_attendance) {
+          attendedDays++;
+        }
+      });
+      return Math.min(100, Math.max(10, Math.round((attendedDays / recordedDates.length) * 100)));
+    }
+
     // ==========================================
     // TAB 1: ATTENDANCE & DYNAMIC POINT ITEMS
     // ==========================================
@@ -2037,6 +2342,10 @@
           student.itemCounts[k] = Math.max(0, Number(student.itemCounts[k] || 0) + d);
         });
 
+        if (itemId === 'item_attendance') {
+          student.attendanceRate = recalculateStudentAttendanceRate(student);
+        }
+
         addServantAuditLog({
           type: 'attendance',
           targetName: student.name,
@@ -2056,7 +2365,7 @@
             newConfessionLogs,
             newBibleLogs,
             scalarFields: itemId === 'item_attendance'
-              ? { missedWeeks: 0 }
+              ? { missedWeeks: 0, attendanceRate: student.attendanceRate }
               : (item.category === 'confession' ? { lastConfession: state.selectedDate } : {})
           });
         }
@@ -2317,7 +2626,7 @@
     }
 
     // ==========================================
-    // TAB 2: STUDENTS DIRECTORY (SHOWING DYNAMIC FIELDS LIKE BIRTHDATE & SCHOOL)
+    // TAB 2: STUDENTS DIRECTORY
     // ==========================================
     function renderStudentsTab() {
       const canEdit = canEditActiveClass();
@@ -2417,7 +2726,7 @@
     }
 
     // ==========================================
-    // TAB 3: CURRENT MONTH BIRTHDAYS (FACEBOOK-LIKE CLOSEST-FIRST PRIORITY)
+    // TAB 3: CURRENT MONTH BIRTHDAYS
     // ==========================================
     function getCurrentMonthBirthdays() {
       const now = new Date();
@@ -2440,7 +2749,7 @@
             personType: 'student',
             personObj: st,
             name: st.name,
-            roleLabel: CLASS_CATALOG[st.classId]?.name || 'فصل إعدادي',
+            roleLabel: CLASS_CATALOG[st.classId]?.name || ALL_CHURCH_CLASSES[st.classId]?.name || 'فصل إعدادي',
             day: d,
             month: m,
             dayDiff,
@@ -2699,13 +3008,11 @@
     }
 
     // ==========================================
-    // 9. ADMIN CONTROL PANEL MODAL (DYNAMIC FIELDS FOR STUDENTS & SERVANTS + STREAKS + LOGS)
+    // 9. ADMIN CONTROL PANEL MODAL (POINTS + FIELDS + SERVANTS + VERSE/LOGOS/CLOUD)
     // ==========================================
     let adminPanelState = {
       tab: 'points_streak',
-      selectedServantAuditId: 'all',
-      newStudentFieldType: 'text',
-      newServantFieldType: 'text'
+      selectedServantAuditId: 'all'
     };
 
     function openAdminControlPanelModal(tabName = 'points_streak') {
@@ -2738,7 +3045,7 @@
                 <i data-lucide="settings" class="w-5 h-5 text-gold-400"></i>
                 <div>
                   <h3 class="text-sm font-black">لوحة تحكم الأدمن الأساسي</h3>
-                  <p class="text-[10px] text-blue-200">إدارة النقاط والـ Streak والحقول وسجلات الخدام</p>
+                  <p class="text-[10px] text-blue-200">إدارة النقاط والـ Streak والحقول والآية واللوجوهات</p>
                 </div>
               </div>
               <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center">
@@ -2757,7 +3064,7 @@
                 الخدام والـ Log
               </button>
               <button onclick="openAdminControlPanelModal('logos_cloud')" class="py-2 px-1 rounded-xl transition ${adminPanelState.tab === 'logos_cloud' ? 'bg-royal-900 text-white' : 'text-slate-600 hover:bg-slate-100'}">
-                اللوجوهات والسحابة
+                الآية والسحابة
               </button>
             </div>
 
@@ -2983,7 +3290,7 @@
                   <h4 class="font-black text-slate-900">إضافة خادم جديد إلى خدمة إعدادي</h4>
                   <div class="grid grid-cols-2 gap-2">
                     <input type="text" id="new-srv-name" placeholder="اسم الخادم" class="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 font-bold" />
-                    <input type="text" id="new-srv-pass" value="1111" placeholder="الرقم السري" class="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 font-bold" />
+                    <input type="text" id="new-srv-pass" placeholder="الرقم السري (مثلاً 4455)" class="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 font-bold" />
                     <select id="new-srv-role" class="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 font-bold">
                       <option value="servant">خادم فصل</option>
                       <option value="coordinator">أمين خدمة إعدادي</option>
@@ -3001,7 +3308,7 @@
                 </div>
 
                 <div class="space-y-2">
-                  <h4 class="font-black text-slate-900 px-1">الخدام المسجلون (اضغط لفتح بروفايله أو تعديله)</h4>
+                  <h4 class="font-black text-slate-900 px-1">الخدام المسجلون (اضغط لفتح بروفايله أو تعديل الباسوورد)</h4>
                   ${state.servants.map(srv => `
                     <div class="bg-white border border-slate-200 rounded-2xl p-3 flex items-center justify-between gap-2">
                       <div onclick="closeModal(); openServantSelfProfileModal('${srv.id}')" class="flex items-center gap-2.5 cursor-pointer min-w-0 flex-1">
@@ -3011,9 +3318,12 @@
                           <span class="text-[10px] font-bold text-royal-800 block truncate">${getServantSubtitle(srv)} • رمز: ${srv.password}</span>
                         </div>
                       </div>
-                      ${srv.id !== 'srv-admin' ? `
-                        <button onclick="removeServantFromAdmin('${srv.id}')" class="text-crimson-700 bg-rose-50 px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0">حذف</button>
-                      ` : `<span class="text-[10px] bg-gold-100 text-gold-800 font-black px-2 py-0.5 rounded-md shrink-0">الأدمن</span>`}
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        <button onclick="closeModal(); openServantSelfProfileModal('${srv.id}')" class="text-royal-900 bg-blue-50 px-2.5 py-1 rounded-lg text-[11px] font-bold">تعديل</button>
+                        ${srv.id !== 'srv-admin' ? `
+                          <button onclick="removeServantFromAdmin('${srv.id}')" class="text-crimson-700 bg-rose-50 px-2.5 py-1 rounded-lg text-[11px] font-bold">حذف</button>
+                        ` : `<span class="text-[10px] bg-gold-100 text-gold-800 font-black px-2 py-0.5 rounded-md">الأدمن</span>`}
+                      </div>
                     </div>
                   `).join('')}
                 </div>
@@ -3045,6 +3355,7 @@
                         student_edit: { label: 'تعديل مخدوم', cls: 'bg-amber-100 text-amber-900' },
                         confession: { label: 'اعتراف', cls: 'bg-indigo-100 text-indigo-900' },
                         bible: { label: 'كتاب مقدس', cls: 'bg-teal-100 text-teal-900' },
+                        visitation: { label: 'افتقاد', cls: 'bg-cyan-100 text-cyan-900' },
                         birthday: { label: 'تهنئة عيد ميلاد', cls: 'bg-pink-100 text-pink-900' }
                       };
                       const b = badgeMap[lg.type] || { label: 'نشاط', cls: 'bg-slate-100 text-slate-700' };
@@ -3069,6 +3380,62 @@
               ` : ''}
 
               ${adminPanelState.tab === 'logos_cloud' ? `
+                <!-- ADMIN-ONLY SPLASH VERSE EDITOR -->
+                <div class="bg-white rounded-2xl p-3.5 border-2 border-gold-400/70 shadow-xs space-y-2.5">
+                  <div class="flex items-center justify-between">
+                    <h4 class="font-black text-royal-950 flex items-center gap-1.5">
+                      <span>📜 الآية الافتتاحية أعلى التطبيق</span>
+                    </h4>
+                    <span class="text-[9px] font-black bg-gold-100 text-gold-800 px-2 py-0.5 rounded-full">للأدمن الأساسي فقط</span>
+                  </div>
+                  <p class="text-[11px] text-slate-500 font-semibold">
+                    تظهر هذه الآية في واجهة الترحيب عند فتح التطبيق وتتحدث تلقائياً عند جميع الخدام:
+                  </p>
+                  <textarea id="admin-splash-verse-input" rows="2"
+                    class="w-full bg-slate-50 border border-slate-200 focus:border-royal-800 rounded-xl p-2.5 text-xs font-extrabold text-royal-950 focus:outline-none">${escapeHTML(state.splashVerse || DEFAULT_SPLASH_VERSE)}</textarea>
+
+                  <div class="space-y-1">
+                    <span class="text-[10px] font-bold text-slate-400 block">اختيار سريع من آيات الخدمة:</span>
+                    <div class="flex flex-wrap gap-1.5">
+                      ${PRESET_VERSES.map((v, idx) => `
+                        <button type="button" onclick="applyPresetVerse(${idx})"
+                          class="bg-blue-50 hover:bg-blue-100 text-royal-900 border border-blue-200 text-[10px] font-bold px-2 py-1 rounded-lg transition">
+                          آية ${idx + 1}
+                        </button>
+                      `).join('')}
+                    </div>
+                  </div>
+
+                  <button onclick="saveAdminSplashVerse()"
+                    class="w-full bg-gradient-to-l from-royal-950 via-royal-900 to-royal-800 text-white font-extrabold py-2.5 rounded-xl shadow-xs flex items-center justify-center gap-1.5">
+                    <span>حفظ الآية وتحديثها للجميع ✝️</span>
+                  </button>
+                </div>
+
+                <!-- PWA PNG ICON GENERATOR (VIRGIN MARY & ST. PHILOMENA) -->
+                <div class="bg-gradient-to-br from-royal-950 to-royal-800 text-white rounded-2xl p-3.5 border border-gold-400/50 space-y-2.5">
+                  <div class="flex items-center gap-2.5">
+                    ${getChurchMainLogoSVG('w-12 h-12')}
+                    <div>
+                      <h4 class="font-black text-gold-400">أيقونات PWA بصيغة PNG (لـ GitHub Pages و PWABuilder)</h4>
+                      <p class="text-[10px] text-blue-100 leading-relaxed">
+                        حمّل الملفات الـ 3 بالأسفل وارفعهم في مستودع <code class="text-gold-300">Bee537/Felomina-Sunday-Schools</code> بجانب <code class="text-gold-300">index.html</code> ليظهر التطبيق بأيقونة السيدة العذراء والشهيدة فيلومينا على الموبايل:
+                      </p>
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-3 gap-1.5 pt-1">
+                    <button onclick="downloadPwaIconPng(192)" class="bg-gold-500 hover:bg-gold-400 text-royal-950 font-black text-[10px] py-2 px-1.5 rounded-xl text-center transition">
+                      ⬇️ icon-192.png
+                    </button>
+                    <button onclick="downloadPwaIconPng(512)" class="bg-gold-500 hover:bg-gold-400 text-royal-950 font-black text-[10px] py-2 px-1.5 rounded-xl text-center transition">
+                      ⬇️ icon-512.png
+                    </button>
+                    <button onclick="downloadPwaScreenshotPng()" class="bg-white/15 hover:bg-white/25 text-white border border-white/20 font-extrabold text-[10px] py-2 px-1.5 rounded-xl text-center transition">
+                      ⬇️ screenshot.png
+                    </button>
+                  </div>
+                </div>
+
                 <div class="bg-white rounded-2xl p-3.5 border border-slate-200 space-y-3">
                   <h4 class="font-black text-slate-900">تخصيص لوجوهات الكنيسة والخدمة</h4>
 
@@ -3119,12 +3486,16 @@
                   <div class="flex items-center justify-between">
                     <h4 class="font-black text-slate-900 flex items-center gap-1.5">
                       <i data-lucide="cloud" class="w-4 h-4 text-royal-800"></i>
-                      <span>المزامنة السحابية (Firebase)</span>
+                      <span>الربط المباشر مع Firebase (من داخل التطبيق)</span>
                     </h4>
                     <span class="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full ${isConnected ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
-                      ${isConnected ? 'متصل بالسحابة لحظياً' : 'وضع أوفلاين / محلي'}
+                      ${isConnected ? 'متصل بالسحابة لحظياً 🟢' : 'وضع أوفلاين / محلي 🟡'}
                     </span>
                   </div>
+
+                  <p class="text-[11px] text-slate-600 font-semibold leading-relaxed bg-blue-50/70 border border-blue-100 rounded-xl p-2.5">
+                    إعدادات مشروع <b>felomina-sunday-schools</b> مدمجة وتعمل تلقائياً من داخل التطبيق بدون الحاجة لتعديل أي شيء في موقع Firebase. ويمكنك تعديل الكود أو مزامنة البيانات يدوياً من هنا:
+                  </p>
 
                   ${errMsg ? `
                     <div class="bg-amber-50 border border-amber-300 text-amber-950 rounded-xl p-2.5 text-[11px] font-bold leading-relaxed">
@@ -3135,14 +3506,17 @@
                   <textarea id="firebase-config-textarea" rows="5" dir="ltr"
                     class="w-full bg-slate-900 text-emerald-300 font-mono text-[11px] p-3 rounded-xl border border-slate-700 focus:outline-none">${rawCfg}</textarea>
 
-                  <div class="flex gap-2">
-                    <button onclick="saveAndConnectFirebase()" class="flex-1 bg-royal-900 hover:bg-royal-800 text-white font-extrabold py-2.5 rounded-xl">
+                  <div class="grid grid-cols-2 gap-2">
+                    <button onclick="saveAndConnectFirebase()" class="bg-royal-900 hover:bg-royal-800 text-white font-extrabold py-2.5 rounded-xl">
                       حفظ والاتصال بالسحابة
                     </button>
-                    <button onclick="resetToEmbeddedFirebase()" class="bg-slate-100 text-slate-700 font-bold px-3 py-2.5 rounded-xl">
-                      استعادة الافتراضي
+                    <button onclick="forceSyncAllToCloud()" class="bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold py-2.5 rounded-xl">
+                      مزامنة البيانات الآن ☁️
                     </button>
                   </div>
+                  <button onclick="resetToEmbeddedFirebase()" class="w-full bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-2 rounded-xl text-[11px]">
+                    استعادة إعدادات Firebase المدمجة تلقائياً
+                  </button>
                 </div>
               ` : ''}
 
@@ -3150,6 +3524,42 @@
           </div>
         </div>
       `;
+    }
+
+    function applyPresetVerse(idx) {
+      if (!isMainAdmin()) return;
+      const input = document.getElementById('admin-splash-verse-input');
+      if (input && PRESET_VERSES[idx]) {
+        input.value = PRESET_VERSES[idx];
+      }
+    }
+
+    function saveAdminSplashVerse() {
+      if (!isMainAdmin()) return;
+      const input = document.getElementById('admin-splash-verse-input');
+      const val = (input?.value || '').trim();
+      if (!val) {
+        showToast('اكتب نص الآية أولاً قبل الحفظ', 'warning');
+        return;
+      }
+
+      state.splashVerse = val;
+
+      addServantAuditLog({
+        type: 'profile_edit',
+        targetName: 'الآية الافتتاحية للتطبيق',
+        targetClass: 'الواجهة الرئيسية',
+        title: 'تحديث الآية الافتتاحية للتطبيق',
+        details: val,
+        pointsDelta: 0
+      });
+
+      saveLocalState();
+      if (window.FirebaseBridge) {
+        window.FirebaseBridge.pushSettingsMeta();
+      }
+      renderScreen();
+      showToast('تم حفظ وتحديث الآية الافتتاحية بنجاح ✝️✅', 'success');
     }
 
     function getFieldTypeArabicLabel(type) {
@@ -3469,7 +3879,7 @@
       if (oldPhoto !== newPhoto) changesList.push('تحديث الصورة الشخصية');
       if (srv.phone !== newPhone) changesList.push('تحديث رقم التليفون');
       if (JSON.stringify(srv.customFields || {}) !== JSON.stringify(updatedCustomFields)) {
-        changesList.push('تحديث الحقول الإضافية (تاريخ الميلاد / التخصص)');
+        changesList.push('تحديث الحقول الإضافية');
       }
 
       srv.name = newName;
@@ -3496,6 +3906,7 @@
 
     function logoutServantSession() {
       state.currentUserId = null;
+      state.showLoginPassword = false;
       closeModal();
       navigateTo('login');
       showToast('تم تسجيل الخروج بنجاح', 'info');
@@ -3509,11 +3920,15 @@
 
     function addServantFromAdmin() {
       const name = (document.getElementById('new-srv-name')?.value || '').trim();
-      const password = (document.getElementById('new-srv-pass')?.value || '').trim() || '1111';
+      const password = (document.getElementById('new-srv-pass')?.value || '').trim();
       const role = document.getElementById('new-srv-role')?.value || 'servant';
       const assignedClass = document.getElementById('new-srv-class')?.value || 'prep1';
       if (!name) {
         showToast('اكتب اسم الخادم أولاً', 'warning');
+        return;
+      }
+      if (!password) {
+        showToast('اكتب الرقم السري للخادم الجديد أولاً', 'warning');
         return;
       }
 
@@ -3582,6 +3997,7 @@
 
           saveLocalState();
           if (window.FirebaseBridge) window.FirebaseBridge.pushSettingsMeta();
+          if (logoKey === 'mainChurch') applyDynamicChurchFavicons();
           renderAdminControlPanelModal();
           if (window.lucide) lucide.createIcons();
           renderScreen();
@@ -3625,6 +4041,18 @@
         renderAdminControlPanelModal();
         if (window.lucide) lucide.createIcons();
       }, 500);
+    }
+
+    async function forceSyncAllToCloud() {
+      if (!window.FirebaseBridge || !window.FirebaseBridge.db) {
+        window.bootFirebaseIfConfigured();
+      }
+      if (window.FirebaseBridge && window.FirebaseBridge.db) {
+        await window.FirebaseBridge.seedInitialCloudData();
+        showToast('تمت مزامنة ورفع جميع بيانات الخدام والمخدومين إلى Firebase بنجاح ☁️✅', 'success');
+      } else {
+        showToast('تأكد من اتصال الإنترنت لإتمام المزامنة السحابية 🟡', 'warning');
+      }
     }
 
     // ==========================================
@@ -4090,7 +4518,7 @@
     }
 
     // ==========================================
-    // 11. STUDENT PROFILE MODAL (SHOWING DYNAMIC FIELDS + CONFESSION & BIBLE LOGS)
+    // 11. STUDENT PROFILE MODAL
     // ==========================================
     function getStudentRelativesSummary(student) {
       if (!student || !Array.isArray(student.relatives) || student.relatives.length === 0) return '';
@@ -4110,6 +4538,7 @@
       const logs = [...(student.logs || [])].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
       const confLogs = [...(student.confessionLog || [])].sort((a, b) => new Date(b.date) - new Date(a.date));
       const bibleLogs = [...(student.bibleLog || [])].sort((a, b) => new Date(b.date) - new Date(a.date));
+      const visitLogs = [...(student.visitationLog || [])].sort((a, b) => new Date(b.date) - new Date(a.date));
       const visibleStudentFields = (state.studentFields || []).filter(f => f.visible);
 
       const relativesCards = (student.relatives || []).map(rel => {
@@ -4241,6 +4670,36 @@
                   <h4 class="text-xs font-black text-amber-900 mb-1">نقاط الضعف / جوانب تحتاج متابعة</h4>
                   <p class="text-xs text-amber-950 font-semibold leading-relaxed">${student.weaknesses || 'غير مسجل'}</p>
                 </div>
+
+                <!-- Visitation Log Section -->
+                <div class="bg-white rounded-2xl p-3.5 border border-slate-200 space-y-2.5">
+                  <div class="flex items-center justify-between">
+                    <h4 class="text-xs font-black text-royal-900 flex items-center gap-1.5">
+                      <i data-lucide="heart-handshake" class="w-4 h-4 text-rose-600"></i>
+                      <span>سجل الافتقاد (الزيارات والمكالمات)</span>
+                    </h4>
+                    <span class="text-[10px] font-bold text-slate-400">${visitLogs.length}</span>
+                  </div>
+                  ${canEdit ? `
+                    <div class="flex gap-1.5">
+                      <input type="text" id="visitation-note-input" placeholder="أضف ملاحظة افتقاد (زيارة منزلية / اتصال)..."
+                        class="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-semibold" />
+                      <button onclick="addVisitationNote('${student.id}')" class="bg-royal-900 text-white text-xs font-extrabold px-3 py-2 rounded-xl shrink-0">
+                        حفظ
+                      </button>
+                    </div>
+                  ` : ''}
+                  <div class="space-y-1.5">
+                    ${visitLogs.length === 0 ? `
+                      <p class="text-[11px] text-slate-400 font-semibold">لا توجد زيارات أو مكالمات مسجلة بعد</p>
+                    ` : visitLogs.map(v => `
+                      <div class="bg-slate-50 border border-slate-100 p-2.5 rounded-xl text-[11px] space-y-0.5">
+                        <p class="font-bold text-slate-800">${v.note}</p>
+                        <span class="block text-[10px] text-slate-400 font-semibold">${formatArabicDate(v.date)} • ${v.byName || v.by || 'الخدمة'}</span>
+                      </div>
+                    `).join('')}
+                  </div>
+                </div>
               ` : ''}
 
               ${activeSubTab === 'confession' ? `
@@ -4349,8 +4808,51 @@
       if (window.lucide) lucide.createIcons();
     }
 
+    function addVisitationNote(studentId) {
+      const student = state.students.find(s => s.id === studentId);
+      const input = document.getElementById('visitation-note-input');
+      const note = (input?.value || '').trim();
+      if (!student || !note) return;
+
+      if (!student.visitationLog) student.visitationLog = [];
+      const visEntry = {
+        id: 'vis-' + Date.now(),
+        date: state.selectedDate,
+        note,
+        byName: getCurrentUser().name
+      };
+      student.visitationLog.unshift(visEntry);
+
+      const logEntry = addStudentLog(student, {
+        category: 'visitation',
+        title: '🤝 متابعة افتقاد',
+        details: note,
+        points: 0
+      });
+
+      addServantAuditLog({
+        type: 'visitation',
+        targetName: student.name,
+        targetClass: CLASS_CATALOG[student.classId]?.name || '',
+        title: `🤝 تسجيل ملاحظة افتقاد لـ ${student.name}`,
+        details: note,
+        pointsDelta: 0
+      });
+
+      saveLocalState();
+      if (window.FirebaseBridge) {
+        window.FirebaseBridge.atomicStudentMutation(studentId, {
+          newLogs: [logEntry],
+          newVisitationLogs: [visEntry]
+        });
+      }
+
+      openStudentProfileModal(studentId, 'info');
+      showToast('تم تسجيل ملاحظة الافتقاد في سجل المخدوم ✅', 'success');
+    }
+
     // ==========================================
-    // 12. ADD / EDIT STUDENT FORM (WITH DYNAMIC FIELDS & CHURCH RELATIVES)
+    // 12. ADD / EDIT STUDENT FORM
     // ==========================================
     let formRelativesDraft = [];
 
@@ -4461,11 +4963,48 @@
               <button type="submit" class="w-full bg-royal-900 text-white font-extrabold text-sm py-3 rounded-2xl shadow-md">
                 ${isEdit ? 'حفظ التعديلات' : 'إضافة المخدوم للفصل'}
               </button>
+
+              ${isEdit && isMainAdmin() ? `
+                <button type="button" onclick="deleteStudentRecord('${studentId}')"
+                  class="w-full bg-rose-50 hover:bg-rose-100 text-crimson-700 border border-rose-200 font-extrabold text-xs py-2.5 rounded-xl">
+                  حذف ملف المخدوم نهائياً (صلاحية الأدمن)
+                </button>
+              ` : ''}
             </form>
           </div>
         </div>
       `;
       if (window.lucide) lucide.createIcons();
+    }
+
+    function deleteStudentRecord(studentId) {
+      if (!isMainAdmin()) return;
+      const st = state.students.find(s => s.id === studentId);
+      if (!st) return;
+
+      state.students = state.students.filter(s => s.id !== studentId);
+      state.students.forEach(other => {
+        if (Array.isArray(other.relatives)) {
+          other.relatives = other.relatives.filter(r => r.studentId !== studentId);
+        }
+      });
+
+      addServantAuditLog({
+        type: 'student_edit',
+        targetName: st.name,
+        targetClass: CLASS_CATALOG[st.classId]?.name || '',
+        title: `حذف ملف المخدوم (${st.name})`,
+        details: 'حذف الملف بواسطة الأدمن الأساسي',
+        pointsDelta: 0
+      });
+
+      saveLocalState();
+      if (window.FirebaseBridge) {
+        window.FirebaseBridge.deleteStudentDoc(studentId);
+      }
+      closeModal();
+      renderScreen();
+      showToast(`تم حذف ملف ${st.name}`, 'info');
     }
 
     function renderFormRelativesDraftHTML() {
@@ -4521,6 +5060,21 @@
         img.src = e.target.result;
       };
       reader.readAsDataURL(file);
+    }
+
+    function syncBidirectionalRelatives(savedStudent) {
+      if (!savedStudent || !Array.isArray(savedStudent.relatives)) return;
+      savedStudent.relatives.forEach(rel => {
+        const targetRelative = state.students.find(s => s.id === rel.studentId);
+        if (!targetRelative) return;
+        if (!Array.isArray(targetRelative.relatives)) targetRelative.relatives = [];
+        if (!targetRelative.relatives.some(r => r.studentId === savedStudent.id)) {
+          targetRelative.relatives.push({ studentId: savedStudent.id, relation: rel.relation });
+          if (window.FirebaseBridge) {
+            window.FirebaseBridge.saveStudentFullDoc(targetRelative);
+          }
+        }
+      });
     }
 
     function saveStudentForm(event, existingId) {
@@ -4591,6 +5145,7 @@
           itemCounts: {},
           confessionLog: [],
           bibleLog: [],
+          visitationLog: [],
           logs: [createStudentLogObject({
             category: 'reward',
             title: 'انضمام جديد للفصل',
@@ -4611,6 +5166,10 @@
         });
 
         showToast(`تم إضافة ${name} للفصل 🎉`, 'success');
+      }
+
+      if (savedStudentObj) {
+        syncBidirectionalRelatives(savedStudentObj);
       }
 
       saveLocalState();
@@ -4707,6 +5266,7 @@
     window.addEventListener('DOMContentLoaded', () => {
       loadState();
       renderScreen();
+      applyDynamicChurchFavicons();
       if (window.bootFirebaseIfConfigured) {
         window.bootFirebaseIfConfigured();
       }
