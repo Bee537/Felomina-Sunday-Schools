@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>خدمة مدارس الأحد - كنيسة السيدة العذراء والشهيدة فيلومينا | سفراء المسيح V1.1</title>
+  <title>خدمة مدارس الأحد - كنيسة السيدة العذراء والشهيدة فيلومينا | سفراء المسيح V1.2</title>
 
   <!-- PWA & Mobile App Meta Tags -->
   <meta name="theme-color" content="#0f2942" />
@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="سفراء المسيح" />
   <link rel="manifest" href="./manifest.json" />
 
-  <!-- Firebase v10.12.2 Compat SDKs (Reliable Out-of-the-Box Cloud Sync) -->
+  <!-- Firebase v10.12.2 Compat SDKs (Offline Persistence + Atomic Conflict-Free Sync) -->
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
@@ -169,11 +169,10 @@
     // ==========================================
     // 1. VERSION, STORAGE KEYS, PRE-EMBEDDED FIREBASE CONFIG & POINT ITEMS
     // ==========================================
-    const APP_VERSION = 'V1.1-261210';
-    const STORAGE_KEY = 'haram_city_sofaraa_almaseeh_v1_1';
-    const CLOUD_CONFIG_KEY = 'haram_city_firebase_cfg_v1_1';
+    const APP_VERSION = 'V1.2-261210';
+    const STORAGE_KEY = 'haram_city_sofaraa_almaseeh_v1_2';
+    const CLOUD_CONFIG_KEY = 'haram_city_firebase_cfg_v1_2';
 
-    // Pre-embedded Firebase Config so all servants connect automatically out-of-the-box
     const DEFAULT_FIREBASE_CONFIG = {
       apiKey: "AIzaSyBPtVHNpnpcYUn1amUCSVrl5vdawGHss28",
       authDomain: "felomina-sunday-schools.firebaseapp.com",
@@ -184,72 +183,103 @@
       measurementId: "G-36ZF5BK2Z1"
     };
 
-    // Firebase Firestore Bridge (Compat SDK + Real-time onSnapshot + Diagnostics)
+    // ==========================================
+    // CONFLICT-FREE ATOMIC FIREBASE BRIDGE + OFFLINE PERSISTENCE
+    // Uses per-student FieldValue.increment() & arrayUnion() so two servants
+    // editing simultaneously or offline NEVER overwrite each other's points or logs!
+    // ==========================================
     window.FirebaseBridge = {
       db: null,
-      unsubscribe: null,
+      unsubscribers: [],
       isConnected: false,
+      persistenceEnabled: false,
       lastError: null,
       isPermissionError: false,
 
-      connect(configObj, onRemoteData) {
+      connect(configObj, callbacks) {
         try {
           if (!configObj || !configObj.projectId || !configObj.apiKey) {
             throw new Error("بيانات firebaseConfig غير مكتملة (تأكد من apiKey و projectId)");
           }
           if (typeof firebase === 'undefined') {
-            throw new Error("مكتبة Firebase لم تُحمّل بعد، تأكد من اتصال الإنترنت");
+            throw new Error("مكتبة Firebase لم تُحمّل بعد، التطبيق يعمل الآن بالذاكرة المحلية أوفلاين");
           }
 
-          const appName = "FelominaSundaySchool_" + configObj.projectId;
+          const appName = "FelominaSundaySchoolAtomic_" + configObj.projectId;
           const existing = firebase.apps.find(a => a.name === appName);
           const app = existing || firebase.initializeApp(configObj, appName);
           this.db = app.firestore();
 
-          if (this.unsubscribe) {
-            this.unsubscribe();
-            this.unsubscribe = null;
+          // Enable Firestore Offline IndexedDB Persistence once
+          if (!this.persistenceEnabled) {
+            this.persistenceEnabled = true;
+            this.db.enablePersistence({ synchronizeTabs: true }).catch((err) => {
+              console.warn("Firestore persistence note:", err.code);
+            });
           }
 
-          const docRef = this.db.collection("sundayschool_app").doc("shared_state");
+          // Clear previous listeners
+          this.unsubscribers.forEach(fn => { try { fn(); } catch {} });
+          this.unsubscribers = [];
 
-          // Initial check + Real-time listener
-          docRef.get().then((docSnap) => {
+          const settingsDocRef = this.db.collection("sundayschool_v2_meta").doc("settings");
+          const studentsColRef = this.db.collection("sundayschool_v2_students");
+          const attendanceColRef = this.db.collection("sundayschool_v2_attendance");
+          const servantLogsColRef = this.db.collection("sundayschool_v2_servant_logs");
+
+          // Initial seed if cloud v2 database is brand new
+          settingsDocRef.get().then((snap) => {
             this.isConnected = true;
             this.lastError = null;
             this.isPermissionError = false;
             window.updateCloudStatusUI(true);
 
-            // Push initial local seed if cloud document doesn't exist yet
-            if (!docSnap.exists) {
-              const currentLocal = localStorage.getItem(STORAGE_KEY);
-              if (currentLocal) {
-                docRef.set({
-                  payload: currentLocal,
-                  updatedAt: new Date().toISOString()
-                }, { merge: true }).catch(() => {});
-              }
+            if (!snap.exists) {
+              this.seedInitialCloudData();
             }
           }).catch((err) => {
             this._handleFirestoreError(err);
           });
 
-          this.unsubscribe = docRef.onSnapshot((snapshot) => {
-            this.isConnected = true;
-            this.lastError = null;
-            this.isPermissionError = false;
-            window.updateCloudStatusUI(true);
-
-            if (snapshot.exists) {
-              const remoteData = snapshot.data();
-              if (remoteData && remoteData.payload) {
-                onRemoteData(JSON.parse(remoteData.payload));
-              }
+          // 1. Listen to Settings (Point Items, Streak Rules, Servants, Logos)
+          const unsubSettings = settingsDocRef.onSnapshot((docSnap) => {
+            this._markOnline();
+            if (docSnap.exists) {
+              callbacks.onSettings(docSnap.data());
             }
-          }, (err) => {
-            this._handleFirestoreError(err);
-          });
+          }, (err) => this._handleFirestoreError(err));
 
+          // 2. Listen to Students Collection (Each student is an independent document)
+          const unsubStudents = studentsColRef.onSnapshot((querySnap) => {
+            this._markOnline();
+            if (!querySnap.empty) {
+              const list = [];
+              querySnap.forEach(doc => list.push(doc.data()));
+              callbacks.onStudents(list);
+            }
+          }, (err) => this._handleFirestoreError(err));
+
+          // 3. Listen to Attendance Collection (Merged per date & student)
+          const unsubAttendance = attendanceColRef.onSnapshot((querySnap) => {
+            this._markOnline();
+            const attMap = {};
+            querySnap.forEach(doc => {
+              attMap[doc.id] = doc.data();
+            });
+            callbacks.onAttendance(attMap);
+          }, (err) => this._handleFirestoreError(err));
+
+          // 4. Listen to Servant Audit Logs
+          const unsubLogs = servantLogsColRef.orderBy("timestamp", "desc").limit(250).onSnapshot((querySnap) => {
+            this._markOnline();
+            if (!querySnap.empty) {
+              const logs = [];
+              querySnap.forEach(doc => logs.push(doc.data()));
+              callbacks.onServantLogs(logs);
+            }
+          }, (err) => this._handleFirestoreError(err));
+
+          this.unsubscribers.push(unsubSettings, unsubStudents, unsubAttendance, unsubLogs);
           return { ok: true };
         } catch (err) {
           this._handleFirestoreError(err);
@@ -257,8 +287,17 @@
         }
       },
 
+      _markOnline() {
+        if (!this.isConnected) {
+          this.isConnected = true;
+          this.lastError = null;
+          this.isPermissionError = false;
+          window.updateCloudStatusUI(true);
+        }
+      },
+
       _handleFirestoreError(err) {
-        console.error("Firestore Sync Error:", err);
+        console.error("Firestore Sync Notice:", err);
         this.isConnected = false;
         const msg = (err && err.message) ? err.message : String(err);
         const code = (err && err.code) ? err.code : '';
@@ -269,27 +308,124 @@
         window.updateCloudStatusUI(false, this.lastError);
       },
 
-      async pushState(dataObj) {
-        if (!this.db || !this.isConnected) return;
+      async seedInitialCloudData() {
+        if (!this.db) return;
         try {
-          await this.db.collection("sundayschool_app").doc("shared_state").set({
-            payload: JSON.stringify(dataObj),
+          const batch = this.db.batch();
+          const settingsRef = this.db.collection("sundayschool_v2_meta").doc("settings");
+          batch.set(settingsRef, {
+            pointItems: state.pointItems,
+            streakRules: state.streakRules,
+            customLogos: state.customLogos,
+            servants: state.servants,
             updatedAt: new Date().toISOString()
           }, { merge: true });
-        } catch (err) {
-          this._handleFirestoreError(err);
+
+          state.students.forEach(st => {
+            const stRef = this.db.collection("sundayschool_v2_students").doc(st.id);
+            batch.set(stRef, st, { merge: true });
+          });
+
+          (state.servantLogs || []).forEach(lg => {
+            const lgRef = this.db.collection("sundayschool_v2_servant_logs").doc(lg.id);
+            batch.set(lgRef, lg, { merge: true });
+          });
+
+          await batch.commit();
+        } catch (e) {
+          console.warn("Seed skipped:", e);
         }
+      },
+
+      // ATOMIC CONFLICT-FREE UPDATE FOR STUDENT POINTS & LOGS
+      atomicStudentMutation(studentId, { pointsDelta = 0, itemCountDeltas = {}, newLogs = [], newConfessionLogs = [], newBibleLogs = [], scalarFields = {} }) {
+        if (!this.db) return;
+        try {
+          const FieldValue = firebase.firestore.FieldValue;
+          const stRef = this.db.collection("sundayschool_v2_students").doc(studentId);
+          const payload = { ...scalarFields };
+
+          if (pointsDelta !== 0) {
+            payload.totalPoints = FieldValue.increment(pointsDelta);
+          }
+
+          Object.entries(itemCountDeltas).forEach(([itemId, delta]) => {
+            if (delta !== 0) {
+              payload[`itemCounts.${itemId}`] = FieldValue.increment(delta);
+            }
+          });
+
+          if (newLogs.length > 0) {
+            payload.logs = FieldValue.arrayUnion(...newLogs);
+          }
+          if (newConfessionLogs.length > 0) {
+            payload.confessionLog = FieldValue.arrayUnion(...newConfessionLogs);
+          }
+          if (newBibleLogs.length > 0) {
+            payload.bibleLog = FieldValue.arrayUnion(...newBibleLogs);
+          }
+
+          stRef.set(payload, { merge: true }).catch(err => this._handleFirestoreError(err));
+        } catch (e) {
+          console.warn("Atomic student mutation queued/failed:", e);
+        }
+      },
+
+      // FULL STUDENT PROFILE SAVE (Admin Create/Edit)
+      saveStudentFullDoc(studentObj) {
+        if (!this.db) return;
+        this.db.collection("sundayschool_v2_students").doc(studentObj.id)
+          .set(studentObj, { merge: true })
+          .catch(err => this._handleFirestoreError(err));
+      },
+
+      deleteStudentDoc(studentId) {
+        if (!this.db) return;
+        this.db.collection("sundayschool_v2_students").doc(studentId)
+          .delete()
+          .catch(err => this._handleFirestoreError(err));
+      },
+
+      // MERGED ATTENDANCE UPDATE (Never overwrites other students on the same date)
+      atomicAttendanceToggle(dateStr, studentId, itemId, isChecked) {
+        if (!this.db) return;
+        const attRef = this.db.collection("sundayschool_v2_attendance").doc(dateStr);
+        attRef.set({
+          [studentId]: {
+            [itemId]: isChecked
+          }
+        }, { merge: true }).catch(err => this._handleFirestoreError(err));
+      },
+
+      // APPEND SERVANT AUDIT LOG AS INDEPENDENT DOCUMENT
+      pushServantAuditLogDoc(logObj) {
+        if (!this.db || !logObj) return;
+        this.db.collection("sundayschool_v2_servant_logs").doc(logObj.id)
+          .set(logObj)
+          .catch(err => this._handleFirestoreError(err));
+      },
+
+      // SAVE SETTINGS (Point Items, Streak Rules, Servants, Logos)
+      pushSettingsMeta() {
+        if (!this.db) return;
+        this.db.collection("sundayschool_v2_meta").doc("settings").set({
+          pointItems: state.pointItems,
+          streakRules: state.streakRules,
+          customLogos: state.customLogos,
+          servants: state.servants,
+          updatedAt: new Date().toISOString()
+        }, { merge: true }).catch(err => this._handleFirestoreError(err));
       }
     };
 
-    // Default configurable point items (Admin can edit points, toggle active, or add new items)
+    // Default configurable point items
     const DEFAULT_POINT_ITEMS = [
       {
         id: 'item_attendance',
         title: 'حضور مدارس الأحد',
         points: 5,
         icon: '⛪',
-        condition: 'always', // 'always' | 'after_attendance'
+        condition: 'always',
         active: true,
         isCore: true,
         category: 'attendance'
@@ -336,7 +472,6 @@
       }
     ];
 
-    // Configurable Automatic Streak Rules
     const DEFAULT_STREAK_RULES = [
       {
         id: 'streak_attendance',
@@ -476,7 +611,6 @@
       }
     ];
 
-    // Pre-populated Servant Audit Logs (Admin-only visibility)
     const DEFAULT_SERVANT_LOGS = [
       {
         id: 'slog-1',
@@ -773,7 +907,6 @@
           }
         ]
       },
-      // Prep 2 Sample Student: مينا عماد
       {
         id: 'st-prep2-1',
         name: 'مينا عماد',
@@ -811,7 +944,6 @@
           }
         ]
       },
-      // Cross-Stage Students in Church Database
       {
         id: 'st-sec-1',
         name: 'كيرلس عماد',
@@ -917,13 +1049,22 @@
       attendanceRecords: {}
     };
 
-    let isApplyingRemote = false;
     let deferredInstallPrompt = null;
 
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault();
       deferredInstallPrompt = e;
       if (state.currentScreen === 'splash') renderScreen();
+    });
+
+    window.addEventListener('online', () => {
+      window.updateCloudStatusUI(window.FirebaseBridge?.isConnected || false);
+      showToast('عادت الشبكة! جاري مزامنة جميع التعديلات المحفوظة تلقائياً 🟢', 'success');
+    });
+
+    window.addEventListener('offline', () => {
+      window.updateCloudStatusUI(false);
+      showToast('أنت تعمل الآن في وضع أوفلاين — كل التعديلات تُحفظ بأمان وستُرفع عند عودة الشبكة 🟡', 'info');
     });
 
     function triggerPWAInstall() {
@@ -951,14 +1092,14 @@
           if (parsed.students) state.students = parsed.students;
           if (parsed.attendanceRecords) state.attendanceRecords = parsed.attendanceRecords;
         } else {
-          saveState(false);
+          saveLocalState();
         }
       } catch (e) {
         console.error('Failed to load state:', e);
       }
     }
 
-    function saveState(syncToCloud = true) {
+    function saveLocalState() {
       try {
         const persistObj = {
           pointItems: state.pointItems,
@@ -970,11 +1111,8 @@
           attendanceRecords: state.attendanceRecords
         };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(persistObj));
-        if (syncToCloud && !isApplyingRemote && window.FirebaseBridge && window.FirebaseBridge.isConnected) {
-          window.FirebaseBridge.pushState(persistObj);
-        }
       } catch (e) {
-        console.error('Failed to save state:', e);
+        console.error('Failed to save local state:', e);
       }
     }
 
@@ -993,39 +1131,71 @@
       try {
         const cfg = getActiveFirebaseConfig();
         if (cfg && window.FirebaseBridge) {
-          window.FirebaseBridge.connect(cfg, applyRemoteSnapshot);
+          window.FirebaseBridge.connect(cfg, {
+            onSettings(remoteSettings) {
+              if (remoteSettings.pointItems) state.pointItems = remoteSettings.pointItems;
+              if (remoteSettings.streakRules) state.streakRules = remoteSettings.streakRules;
+              if (remoteSettings.customLogos) state.customLogos = { ...state.customLogos, ...remoteSettings.customLogos };
+              if (remoteSettings.servants) state.servants = remoteSettings.servants;
+              saveLocalState();
+              renderScreen();
+            },
+            onStudents(remoteStudents) {
+              // Merge remote students cleanly while sorting logs chronologically
+              remoteStudents.forEach(rst => {
+                if (Array.isArray(rst.logs)) {
+                  rst.logs.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+                }
+                if (Array.isArray(rst.confessionLog)) {
+                  rst.confessionLog.sort((a, b) => new Date(b.date) - new Date(a.date));
+                }
+                if (Array.isArray(rst.bibleLog)) {
+                  rst.bibleLog.sort((a, b) => new Date(b.date) - new Date(a.date));
+                }
+                const idx = state.students.findIndex(s => s.id === rst.id);
+                if (idx !== -1) {
+                  state.students[idx] = { ...state.students[idx], ...rst };
+                } else {
+                  state.students.push(rst);
+                }
+              });
+              saveLocalState();
+              renderScreen();
+            },
+            onAttendance(remoteAttendance) {
+              state.attendanceRecords = { ...state.attendanceRecords, ...remoteAttendance };
+              saveLocalState();
+              renderScreen();
+            },
+            onServantLogs(remoteLogs) {
+              state.servantLogs = remoteLogs;
+              saveLocalState();
+              if (document.getElementById('modal-root')?.innerHTML && adminPanelState?.tab === 'servants') {
+                renderAdminControlPanelModal();
+                if (window.lucide) lucide.createIcons();
+              }
+            }
+          });
         }
       } catch (e) {
         console.warn('Cloud auto-connect skipped:', e);
       }
     };
 
-    function applyRemoteSnapshot(remoteData) {
-      isApplyingRemote = true;
-      if (remoteData.pointItems) state.pointItems = remoteData.pointItems;
-      if (remoteData.streakRules) state.streakRules = remoteData.streakRules;
-      if (remoteData.customLogos) state.customLogos = { ...state.customLogos, ...remoteData.customLogos };
-      if (remoteData.servants) state.servants = remoteData.servants;
-      if (remoteData.servantLogs) state.servantLogs = remoteData.servantLogs;
-      if (remoteData.students) state.students = remoteData.students;
-      if (remoteData.attendanceRecords) state.attendanceRecords = remoteData.attendanceRecords;
-      saveState(false);
-      renderScreen();
-      isApplyingRemote = false;
-    }
-
     window.updateCloudStatusUI = function(connected, errMsg = '') {
-      const dot = document.getElementById('cloud-status-dot');
-      if (dot) {
-        if (connected) {
-          dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse';
-          dot.title = 'متصل بالسحابة لحظياً 🟢';
+      const badge = document.getElementById('cloud-status-badge');
+      const isNavigatorOnline = navigator.onLine;
+      if (badge) {
+        if (connected && isNavigatorOnline) {
+          badge.className = 'flex items-center gap-1 bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[9px] font-black px-2 py-1 rounded-lg';
+          badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span><span>متصل</span>`;
+          badge.title = 'متصل بالسحابة لحظياً بدون تضارب 🟢';
         } else {
-          dot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 border border-white/40';
-          dot.title = errMsg ? `تنبيه السحابة: ${errMsg}` : 'تخزين محلي';
+          badge.className = 'flex items-center gap-1 bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[9px] font-black px-2 py-1 rounded-lg';
+          badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-400"></span><span>أوفلاين</span>`;
+          badge.title = errMsg ? `وضع أوفلاين / تنبيه السحابة: ${errMsg}` : 'وضع أوفلاين: التعديلات محفوظة وستتزامن فور عودة الإنترنت 🟡';
         }
       }
-      // Refresh admin modal if currently open on logos_cloud tab
       if (document.getElementById('modal-root')?.innerHTML && adminPanelState?.tab === 'logos_cloud') {
         renderAdminControlPanelModal();
         if (window.lucide) lucide.createIcons();
@@ -1033,7 +1203,7 @@
     };
 
     // ==========================================
-    // 3. COPTIC LOGOS (PRESERVED FROM V1.0)
+    // 3. COPTIC LOGOS
     // ==========================================
     function getChurchMainLogoSVG(sizeClass = "w-52 h-52") {
       if (state.customLogos.mainChurch) {
@@ -1219,39 +1389,50 @@
     // ==========================================
     // 4. DUAL LOGGING ENGINE (STUDENT LOG + SERVANT AUDIT LOG)
     // ==========================================
-    function addStudentLog(student, { category = 'reward', title, details = '', points = 0 }) {
-      if (!student.logs) student.logs = [];
+    function createStudentLogObject({ category = 'reward', title, details = '', points = 0 }) {
       const user = getCurrentUser();
-      student.logs.unshift({
-        id: 'log-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+      return {
+        id: 'log-' + Date.now() + '-' + Math.floor(Math.random() * 10000),
         timestamp: new Date().toISOString(),
-        category, // 'reward' | 'edit' | 'confession' | 'bible' | 'streak'
+        category, // 'reward' | 'deduct' | 'edit' | 'confession' | 'bible' | 'streak'
         title,
         details,
         points,
         byName: user ? user.name : 'النظام',
         byRole: user ? getServantSubtitle(user) : 'تلقائي'
-      });
-      if (student.logs.length > 80) student.logs.pop();
+      };
+    }
+
+    function addStudentLog(student, logParams) {
+      if (!student.logs) student.logs = [];
+      const entry = createStudentLogObject(logParams);
+      student.logs.unshift(entry);
+      if (student.logs.length > 100) student.logs.pop();
+      return entry;
     }
 
     function addServantAuditLog({ type = 'attendance', targetName, targetClass = '', title, details = '', pointsDelta = 0 }) {
       const user = getCurrentUser();
-      if (!user) return;
+      if (!user) return null;
       if (!state.servantLogs) state.servantLogs = [];
-      state.servantLogs.unshift({
-        id: 'slog-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+      const entry = {
+        id: 'slog-' + Date.now() + '-' + Math.floor(Math.random() * 10000),
         servantId: user.id,
         servantName: user.name,
         timestamp: new Date().toISOString(),
-        type, // 'profile_edit' | 'attendance' | 'reward' | 'spiritual' | 'student_edit'
+        type, // 'profile_edit' | 'attendance' | 'reward' | 'deduct' | 'spiritual' | 'student_edit'
         targetName,
         targetClass,
         title,
         details,
         pointsDelta
-      });
+      };
+      state.servantLogs.unshift(entry);
       if (state.servantLogs.length > 250) state.servantLogs.pop();
+      if (window.FirebaseBridge) {
+        window.FirebaseBridge.pushServantAuditLogDoc(entry);
+      }
+      return entry;
     }
 
     function formatFullArabicTimestamp(isoStr) {
@@ -1308,14 +1489,12 @@
           <div class="w-80 h-80 rounded-full bg-gold-500/10 blur-3xl absolute -top-20 -right-20 pointer-events-none"></div>
           <div class="w-80 h-80 rounded-full bg-blue-500/10 blur-3xl absolute -bottom-20 -left-20 pointer-events-none"></div>
 
-          <!-- Top Verse & Version Tag -->
           <div class="pt-2 z-10 space-y-2">
             <span class="inline-block bg-white/10 border border-gold-400/30 text-gold-300 text-xs font-extrabold px-4 py-1.5 rounded-full">
               ✝️ "أَمَّا أَنْتَ فَاثْبُتْ عَلَى مَا تَعَلَّمْتَ وَأَيْقَنْتَ" (٢ تي ٣ : ١٤)
             </span>
           </div>
 
-          <!-- Center Church Logo & Titles -->
           <div class="my-auto py-3 flex flex-col items-center z-10 space-y-4">
             ${getChurchMainLogoSVG('w-52 h-52')}
 
@@ -1333,7 +1512,6 @@
             </div>
           </div>
 
-          <!-- Bottom CTA + PWA Install Option -->
           <div class="pb-2 z-10 space-y-2.5">
             <button onclick="navigateTo('sectors')"
               class="w-full bg-gradient-to-l from-gold-500 via-amber-400 to-gold-500 hover:brightness-105 active:scale-[0.98] text-royal-950 font-black text-base py-4 px-6 rounded-2xl shadow-[0_10px_25px_rgba(197,155,39,0.35)] flex items-center justify-center gap-2 transition">
@@ -1349,7 +1527,7 @@
               </button>
             ` : ''}
 
-            <span class="block text-[10px] text-slate-400 font-bold tracking-wider">${APP_VERSION}</span>
+            <span class="block text-[10px] text-slate-400 font-bold tracking-wider">${APP_VERSION} • يعمل أوفلاين وأونلاين</span>
           </div>
         </div>
       `;
@@ -1616,6 +1794,7 @@
       const isMainAdmin = user.role === 'admin';
       const allowClassSwitch = canSwitchClasses();
       const activeCls = CLASS_CATALOG[state.activeClass] || CLASS_CATALOG.prep1;
+      const isOnlineSync = Boolean(window.FirebaseBridge?.isConnected && navigator.onLine);
 
       let tabContent = '';
       if (state.activeTab === 'attendance') {
@@ -1628,7 +1807,7 @@
 
       return `
         <div class="flex-1 flex flex-col min-h-full screen-enter">
-          <!-- BRANDED HEADER WITH CLASS PATRON SHIELD (ST. GEORGE) -->
+          <!-- BRANDED HEADER -->
           <header class="bg-gradient-to-bl from-royal-950 via-royal-900 to-royal-800 text-white pt-3.5 pb-3 px-4 sticky top-0 z-30 shadow-md">
             <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-2.5 min-w-0">
@@ -1643,10 +1822,18 @@
                 </div>
               </div>
 
-              <!-- Right Controls: Cloud Indicator + EXCLUSIVE MAIN ADMIN GEAR (⚙️) + Logout -->
+              <!-- Right Controls: Online/Offline Status Pill + EXCLUSIVE MAIN ADMIN GEAR + Logout -->
               <div class="flex items-center gap-1.5 shrink-0">
-                <div id="cloud-status-dot" title="${window.FirebaseBridge?.isConnected ? 'متصل بالسحابة لحظياً 🟢' : 'جاري الاتصال بالسحابة...'}"
-                  class="w-2.5 h-2.5 rounded-full ${window.FirebaseBridge?.isConnected ? 'bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse' : 'bg-amber-400 border border-white/40'}"></div>
+                <div id="cloud-status-badge"
+                  title="${isOnlineSync ? 'متصل بالسحابة لحظياً بدون تضارب 🟢' : 'وضع أوفلاين: التعديلات محفوظة وستتزامن فور عودة الإنترنت 🟡'}"
+                  class="flex items-center gap-1 text-[9px] font-black px-2 py-1 rounded-lg border ${
+                    isOnlineSync
+                      ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                      : 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+                  }">
+                  <span class="w-2 h-2 rounded-full ${isOnlineSync ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}"></span>
+                  <span>${isOnlineSync ? 'متصل' : 'أوفلاين'}</span>
+                </div>
 
                 ${isMainAdmin ? `
                   <button onclick="openAdminControlPanel('points_rules')" title="لوحة تحكم الأدمن الأساسي"
@@ -1662,7 +1849,7 @@
               </div>
             </div>
 
-            <!-- Logged-in Servant Profile Strip with Self-Profile Edit Trigger -->
+            <!-- Logged-in Servant Profile Strip -->
             <div class="mt-2.5 pt-2 border-t border-white/10 flex items-center justify-between gap-2">
               <div onclick="openServantSelfProfileModal()" title="تعديل بيانات ملفي الشخصي"
                 class="flex items-center gap-2.5 min-w-0 cursor-pointer group flex-1">
@@ -1734,7 +1921,7 @@
     }
 
     // ==========================================
-    // 6. DYNAMIC POINT ITEMS & STREAK ENGINE (FEATURES A & B)
+    // 6. DYNAMIC POINT ITEMS & STREAK ENGINE (ATOMIC & CONFLICT-FREE)
     // ==========================================
     function getPointItemById(itemId) {
       return state.pointItems.find(i => i.id === itemId);
@@ -1767,40 +1954,47 @@
 
       let totalDelta = 0;
       let streakNotices = [];
+      const itemCountDeltas = {};
+      const newLogsToSync = [];
+      const scalarFields = {};
 
       if (!isChecked) {
         // ACTIVATE ITEM
         dayMap[itemId] = true;
         student.itemCounts[itemId] = (student.itemCounts[itemId] || 0) + 1;
+        itemCountDeltas[itemId] = 1;
         const newCount = student.itemCounts[itemId];
         totalDelta += item.points;
 
         if (itemId === 'item_attendance') {
           student.missedWeeks = 0;
+          scalarFields.missedWeeks = 0;
         }
 
-        // Check if any enabled Streak rule hits its milestone
+        // Automatic Streak check
         (state.streakRules || []).forEach(rule => {
           if (rule.enabled && rule.targetItemId === itemId && rule.milestone > 0) {
             if (newCount > 0 && newCount % rule.milestone === 0) {
               totalDelta += rule.bonusPoints;
               streakNotices.push(`${rule.icon || '🔥'} ${rule.title} (${newCount} مرات): +${rule.bonusPoints} نقطة إضافية!`);
-              addStudentLog(student, {
+              const sLog = addStudentLog(student, {
                 category: 'streak',
                 title: `[Streak تلقائي] ${rule.title}`,
                 details: `إتمام ${newCount} مرات من "${item.title}"`,
                 points: rule.bonusPoints
               });
+              newLogsToSync.push(sLog);
             }
           }
         });
 
-        addStudentLog(student, {
+        const mainLog = addStudentLog(student, {
           category: 'reward',
           title: `${item.icon} ${item.title}`,
           details: `تاريخ الاجتماع: ${formatArabicDate(state.selectedDate)}`,
           points: item.points
         });
+        newLogsToSync.push(mainLog);
 
         addServantAuditLog({
           type: 'attendance',
@@ -1814,9 +2008,21 @@
         });
 
         student.totalPoints = Math.max(0, student.totalPoints + totalDelta);
-        saveState(true);
+        saveLocalState();
+
+        // Atomic Cloud Sync (Conflict-free even if another servant edits simultaneously)
+        if (window.FirebaseBridge) {
+          window.FirebaseBridge.atomicAttendanceToggle(state.selectedDate, studentId, itemId, true);
+          window.FirebaseBridge.atomicStudentMutation(studentId, {
+            pointsDelta: totalDelta,
+            itemCountDeltas,
+            newLogs: newLogsToSync,
+            scalarFields
+          });
+        }
+
         renderScreen();
-        triggerFloatingPoints(studentId, `+${totalDelta}`);
+        triggerFloatingPoints(studentId, `+${totalDelta}`, 'positive');
 
         if (streakNotices.length > 0) {
           showToast(`🎉 مبروك لـ ${student.name}! ${streakNotices[0]}`, 'success');
@@ -1825,44 +2031,54 @@
         }
 
       } else {
-        // UNCHECK ITEM (Safe Reversal of Points + Any Milestone Streak Hit at that exact count)
+        // UNCHECK ITEM
         const prevCount = student.itemCounts[itemId] || 0;
         dayMap[itemId] = false;
         totalDelta -= item.points;
+        itemCountDeltas[itemId] = -1;
 
         (state.streakRules || []).forEach(rule => {
           if (rule.enabled && rule.targetItemId === itemId && rule.milestone > 0) {
             if (prevCount > 0 && prevCount % rule.milestone === 0) {
               totalDelta -= rule.bonusPoints;
-              addStudentLog(student, {
+              const sLog = addStudentLog(student, {
                 category: 'streak',
                 title: `تراجع عن [Streak تلقائي] ${rule.title}`,
                 details: `خصم مكافأة الـ ${prevCount} مرات بعد إلغاء التسجيل`,
                 points: -rule.bonusPoints
               });
+              newLogsToSync.push(sLog);
             }
           }
         });
 
         student.itemCounts[itemId] = Math.max(0, prevCount - 1);
 
-        // If primary attendance is unchecked, also uncheck any items gated behind 'after_attendance'
+        if (window.FirebaseBridge) {
+          window.FirebaseBridge.atomicAttendanceToggle(state.selectedDate, studentId, itemId, false);
+        }
+
         if (itemId === 'item_attendance') {
           state.pointItems.filter(p => p.condition === 'after_attendance').forEach(subItem => {
             if (dayMap[subItem.id]) {
               dayMap[subItem.id] = false;
               totalDelta -= subItem.points;
               student.itemCounts[subItem.id] = Math.max(0, (student.itemCounts[subItem.id] || 1) - 1);
+              itemCountDeltas[subItem.id] = -1;
+              if (window.FirebaseBridge) {
+                window.FirebaseBridge.atomicAttendanceToggle(state.selectedDate, studentId, subItem.id, false);
+              }
             }
           });
         }
 
-        addStudentLog(student, {
+        const cancelLog = addStudentLog(student, {
           category: 'reward',
           title: `إلغاء تسجيل: ${item.title}`,
           details: `تاريخ الاجتماع: ${formatArabicDate(state.selectedDate)}`,
           points: totalDelta
         });
+        newLogsToSync.push(cancelLog);
 
         addServantAuditLog({
           type: 'attendance',
@@ -1873,19 +2089,32 @@
           pointsDelta: totalDelta
         });
 
+        const safeDelta = Math.max(-student.totalPoints, totalDelta);
         student.totalPoints = Math.max(0, student.totalPoints + totalDelta);
-        saveState(true);
+        saveLocalState();
+
+        if (window.FirebaseBridge) {
+          window.FirebaseBridge.atomicStudentMutation(studentId, {
+            pointsDelta: safeDelta,
+            itemCountDeltas,
+            newLogs: newLogsToSync
+          });
+        }
+
         renderScreen();
         showToast(`تم إلغاء "${item.title}" (${totalDelta} نقطة) من ${student.name}`, 'info');
       }
     }
 
-    function triggerFloatingPoints(studentId, label) {
+    function triggerFloatingPoints(studentId, label, tone = 'positive') {
       setTimeout(() => {
         const card = document.getElementById(`student-card-${studentId}`);
         if (!card) return;
         const badge = document.createElement('div');
-        badge.className = 'points-pop absolute top-3 left-4 bg-gold-500 text-royal-950 font-black text-sm px-3 py-1 rounded-full shadow-lg z-20 pointer-events-none border border-white';
+        const styleClass = tone === 'negative'
+          ? 'bg-crimson-700 text-white border-rose-200'
+          : 'bg-gold-500 text-royal-950 border-white';
+        badge.className = `points-pop absolute top-3 left-4 font-black text-sm px-3 py-1 rounded-full shadow-lg z-20 pointer-events-none border ${styleClass}`;
         badge.textContent = `${label} نقطة!`;
         card.appendChild(badge);
         setTimeout(() => badge.remove(), 1250);
@@ -2002,7 +2231,7 @@
                       <span class="block text-xs font-black text-gold-700 leading-none">${student.totalPoints}</span>
                       <span class="text-[9px] font-bold text-gold-600">نقطة</span>
                     </div>
-                    <button onclick="openStudentProfile('${student.id}', 'log')" title="سجل التعديلات والمكافآت (Log)"
+                    <button onclick="openStudentProfile('${student.id}', 'log')" title="سجل التعديلات والمكافآت والخصومات (Log)"
                       class="h-8 px-2 rounded-xl bg-slate-100 hover:bg-blue-100 text-royal-900 font-black text-[10px] flex items-center gap-1 transition">
                       <i data-lucide="history" class="w-3.5 h-3.5"></i>
                       <span>Log</span>
@@ -2010,28 +2239,34 @@
                   </div>
                 </div>
 
-                <!-- Primary Sunday School Attendance + Quick Bonus -->
+                <!-- Primary Sunday School Attendance + Reward + Deduct Buttons -->
                 ${primaryAttItem.active ? `
-                  <div class="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                  <div class="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-1.5">
                     <button onclick="toggleDynamicPointItem('${student.id}', '${primaryAttItem.id}')"
-                      class="flex-1 py-2.5 px-3 rounded-xl border font-extrabold text-xs flex items-center justify-between transition active:scale-[0.98] ${
+                      class="flex-1 py-2.5 px-2.5 rounded-xl border font-extrabold text-xs flex items-center justify-between transition active:scale-[0.98] min-w-0 ${
                         isAttended
                           ? 'bg-royal-900 text-white border-royal-900 shadow-2xs'
                           : 'bg-slate-50 hover:bg-blue-50/70 text-slate-700 border-slate-200'
                       }">
-                      <span class="flex items-center gap-2">
-                        <i data-lucide="${isAttended ? 'check-square' : 'square'}" class="w-4 h-4 ${isAttended ? 'text-gold-400' : 'text-slate-400'}"></i>
-                        <span>${primaryAttItem.title}</span>
+                      <span class="flex items-center gap-1.5 truncate">
+                        <i data-lucide="${isAttended ? 'check-square' : 'square'}" class="w-4 h-4 shrink-0 ${isAttended ? 'text-gold-400' : 'text-slate-400'}"></i>
+                        <span class="truncate">${primaryAttItem.title}</span>
                       </span>
-                      <span class="px-2 py-0.5 rounded-lg text-[11px] font-black ${isAttended ? 'bg-white/15 text-gold-300' : 'bg-blue-100 text-royal-800'}">
+                      <span class="px-1.5 py-0.5 rounded-lg text-[10px] font-black shrink-0 ${isAttended ? 'bg-white/15 text-gold-300' : 'bg-blue-100 text-royal-800'}">
                         +${primaryAttItem.points}
                       </span>
                     </button>
 
-                    <button onclick="openBonusModal('${student.id}')"
-                      class="py-2.5 px-3 rounded-xl bg-gold-50 hover:bg-gold-100 active:scale-95 border border-gold-300 text-gold-800 font-extrabold text-xs flex items-center gap-1 shrink-0 transition">
+                    <button onclick="openBonusModal('${student.id}')" title="منح مكافأة"
+                      class="py-2.5 px-2.5 rounded-xl bg-gold-50 hover:bg-gold-100 active:scale-95 border border-gold-300 text-gold-800 font-extrabold text-[11px] flex items-center gap-1 shrink-0 transition">
                       <i data-lucide="gift" class="w-3.5 h-3.5 text-gold-600"></i>
                       <span>مكافأة</span>
+                    </button>
+
+                    <button onclick="openDeductModal('${student.id}')" title="خصم نقاط"
+                      class="py-2.5 px-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 active:scale-95 border border-rose-200 text-crimson-700 font-extrabold text-[11px] flex items-center gap-1 shrink-0 transition">
+                      <i data-lucide="minus-circle" class="w-3.5 h-3.5 text-crimson-600"></i>
+                      <span>خصم</span>
                     </button>
                   </div>
                 ` : ''}
@@ -2064,7 +2299,7 @@
                   </div>
                 ` : ''}
 
-                <!-- Always-Available Point Items (Liturgy/Communion + Custom Admin Items) -->
+                <!-- Always-Available Point Items -->
                 ${alwaysItems.length > 0 ? `
                   <div class="mt-2.5 flex flex-wrap gap-1.5">
                     ${alwaysItems.map(item => {
@@ -2122,7 +2357,7 @@
     }
 
     // ==========================================
-    // 7. DEDICATED CONFESSION & BIBLE MODALS (FEATURE C)
+    // 7. DEDICATED CONFESSION, BIBLE, BONUS & DEDUCTION MODALS
     // ==========================================
     function openConfessionLogModal(studentId, returnToProfile = false) {
       const student = state.students.find(s => s.id === studentId);
@@ -2190,35 +2425,40 @@
       const newCount = student.itemCounts['item_confession'];
 
       let totalDelta = pts;
+      const newLogsToSync = [];
+
       (state.streakRules || []).forEach(rule => {
         if (rule.enabled && rule.targetItemId === 'item_confession' && rule.milestone > 0 && newCount % rule.milestone === 0) {
           totalDelta += rule.bonusPoints;
-          addStudentLog(student, {
+          const sLog = addStudentLog(student, {
             category: 'streak',
             title: `[Streak تلقائي] ${rule.title}`,
             details: `إتمام ${newCount} مرات اعتراف منتظم`,
             points: rule.bonusPoints
           });
+          newLogsToSync.push(sLog);
         }
       });
 
       student.totalPoints += totalDelta;
       if (!student.confessionLog) student.confessionLog = [];
-      student.confessionLog.unshift({
+      const cfEntry = {
         id: 'cf-' + Date.now(),
         date: dateVal,
         priest: priestVal,
         note: noteVal,
         points: pts,
         byName: getCurrentUser().name
-      });
+      };
+      student.confessionLog.unshift(cfEntry);
 
-      addStudentLog(student, {
+      const mainLog = addStudentLog(student, {
         category: 'confession',
         title: `✝️ تسجيل سر الاعتراف (${priestVal})`,
         details: `${noteVal} • بتاريخ ${formatArabicDate(dateVal)}`,
         points: pts
       });
+      newLogsToSync.push(mainLog);
 
       addServantAuditLog({
         type: 'spiritual',
@@ -2229,11 +2469,21 @@
         pointsDelta: totalDelta
       });
 
-      saveState(true);
+      saveLocalState();
+      if (window.FirebaseBridge) {
+        window.FirebaseBridge.atomicStudentMutation(studentId, {
+          pointsDelta: totalDelta,
+          itemCountDeltas: { item_confession: 1 },
+          newLogs: newLogsToSync,
+          newConfessionLogs: [cfEntry],
+          scalarFields: { lastConfession: dateVal, confessionFather: priestVal }
+        });
+      }
+
       closeModal();
       renderScreen();
       if (returnToProfile) openStudentProfile(studentId, 'confession');
-      triggerFloatingPoints(studentId, `+${totalDelta}`);
+      triggerFloatingPoints(studentId, `+${totalDelta}`, 'positive');
       showToast(`تم تسجيل اعتراف ${student.name} (+${totalDelta} نقطة) ✝️`, 'success');
     }
 
@@ -2312,34 +2562,39 @@
       const newCount = student.itemCounts['item_bible'];
 
       let totalDelta = pts;
+      const newLogsToSync = [];
+
       (state.streakRules || []).forEach(rule => {
         if (rule.enabled && rule.targetItemId === 'item_bible' && rule.milestone > 0 && newCount % rule.milestone === 0) {
           totalDelta += rule.bonusPoints;
-          addStudentLog(student, {
+          const sLog = addStudentLog(student, {
             category: 'streak',
             title: `[Streak تلقائي] ${rule.title}`,
             details: `إتمام ${newCount} مرات مواظبة على الكتاب المقدس`,
             points: rule.bonusPoints
           });
+          newLogsToSync.push(sLog);
         }
       });
 
       student.totalPoints += totalDelta;
       if (!student.bibleLog) student.bibleLog = [];
-      student.bibleLog.unshift({
+      const bbEntry = {
         id: 'bb-' + Date.now(),
         date: dateVal,
         portion: portionVal,
         points: pts,
         byName: getCurrentUser().name
-      });
+      };
+      student.bibleLog.unshift(bbEntry);
 
-      addStudentLog(student, {
+      const mainLog = addStudentLog(student, {
         category: 'bible',
         title: `📖 مواظبة على الكتاب المقدس`,
         details: `${portionVal} • بتاريخ ${formatArabicDate(dateVal)}`,
         points: pts
       });
+      newLogsToSync.push(mainLog);
 
       addServantAuditLog({
         type: 'spiritual',
@@ -2350,12 +2605,278 @@
         pointsDelta: totalDelta
       });
 
-      saveState(true);
+      saveLocalState();
+      if (window.FirebaseBridge) {
+        window.FirebaseBridge.atomicStudentMutation(studentId, {
+          pointsDelta: totalDelta,
+          itemCountDeltas: { item_bible: 1 },
+          newLogs: newLogsToSync,
+          newBibleLogs: [bbEntry]
+        });
+      }
+
       closeModal();
       renderScreen();
       if (returnToProfile) openStudentProfile(studentId, 'bible');
-      triggerFloatingPoints(studentId, `+${totalDelta}`);
+      triggerFloatingPoints(studentId, `+${totalDelta}`, 'positive');
       showToast(`تم تسجيل مواظبة الكتاب المقدس لـ ${student.name} (+${totalDelta} نقطة) 📖`, 'success');
+    }
+
+    // BONUS MODAL
+    function openBonusModal(studentId) {
+      const student = state.students.find(s => s.id === studentId);
+      if (!student) return;
+
+      const reasons = [
+        'حفظ الألحان والمردات',
+        'مسابقة الكتاب المقدس',
+        'سلوك متميز والتزام',
+        'روح الخدمة ومساعدة زمايله',
+        'إحضار صديق جديد للخدمة'
+      ];
+
+      const modalRoot = document.getElementById('modal-root');
+      modalRoot.innerHTML = `
+        <div class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center modal-backdrop" onclick="closeModal(event)">
+          <div class="bg-white w-full max-w-[480px] rounded-t-3xl sm:rounded-3xl p-5 bottom-sheet shadow-2xl space-y-4" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between">
+              <div>
+                <h3 class="text-sm font-black text-slate-900">منح نقاط مكافأة</h3>
+                <p class="text-[11px] text-slate-500 font-bold">للمخدوم: <span class="text-royal-800">${student.name}</span></p>
+              </div>
+              <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center">
+                <i data-lucide="x" class="w-4 h-4"></i>
+              </button>
+            </div>
+
+            <div>
+              <label class="block text-xs font-extrabold text-slate-700 mb-2">عدد النقاط:</label>
+              <div class="grid grid-cols-5 gap-1.5">
+                ${[5, 10, 15, 20].map(pts => `
+                  <button type="button" onclick="selectBonusAmount(${pts})" id="bonus-amt-${pts}"
+                    class="bonus-amt-btn py-2.5 rounded-xl border font-black text-sm transition ${pts === 10 ? 'bg-royal-900 text-gold-400 border-royal-900' : 'bg-slate-50 text-slate-700 border-slate-200'}">
+                    +${pts}
+                  </button>
+                `).join('')}
+                <input type="number" id="custom-bonus-input" min="1" max="500" placeholder="مخصص"
+                  oninput="if(this.value) selectCustomBonus(this.value)"
+                  class="py-2 px-1.5 text-center rounded-xl border border-slate-200 bg-slate-50 font-black text-xs focus:outline-none focus:border-royal-800" />
+              </div>
+              <input type="hidden" id="selected-bonus-points" value="10" />
+            </div>
+
+            <div>
+              <label class="block text-xs font-extrabold text-slate-700 mb-2">سبب المكافأة:</label>
+              <div class="flex flex-wrap gap-1.5 mb-2">
+                ${reasons.map(r => `
+                  <button type="button" onclick="document.getElementById('bonus-reason-input').value = '${r}'"
+                    class="bg-blue-50 hover:bg-blue-100 text-royal-800 border border-blue-200 text-[11px] font-bold px-2.5 py-1 rounded-xl">
+                    ${r}
+                  </button>
+                `).join('')}
+              </div>
+              <input type="text" id="bonus-reason-input" value="حفظ الألحان والمردات"
+                class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-xs font-bold text-slate-800" />
+            </div>
+
+            <button onclick="submitBonus('${student.id}')" class="w-full bg-royal-900 text-white font-extrabold text-sm py-3 rounded-2xl shadow-md">
+              إضافة النقاط للمخدوم
+            </button>
+          </div>
+        </div>
+      `;
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function selectBonusAmount(pts) {
+      document.getElementById('selected-bonus-points').value = pts;
+      const customInp = document.getElementById('custom-bonus-input');
+      if (customInp) customInp.value = '';
+      document.querySelectorAll('.bonus-amt-btn').forEach(btn => {
+        btn.className = 'bonus-amt-btn py-2.5 rounded-xl border font-black text-sm transition bg-slate-50 text-slate-700 border-slate-200';
+      });
+      const activeBtn = document.getElementById(`bonus-amt-${pts}`);
+      if (activeBtn) activeBtn.className = 'bonus-amt-btn py-2.5 rounded-xl border font-black text-sm transition bg-royal-900 text-gold-400 border-royal-900';
+    }
+
+    function selectCustomBonus(val) {
+      document.getElementById('selected-bonus-points').value = val;
+      document.querySelectorAll('.bonus-amt-btn').forEach(btn => {
+        btn.className = 'bonus-amt-btn py-2.5 rounded-xl border font-black text-sm transition bg-slate-50 text-slate-700 border-slate-200';
+      });
+    }
+
+    function submitBonus(studentId) {
+      const student = state.students.find(s => s.id === studentId);
+      if (!student) return;
+      const pts = Math.max(1, parseInt(document.getElementById('selected-bonus-points').value || '10', 10));
+      const reason = document.getElementById('bonus-reason-input').value.trim() || 'مكافأة تشجيعية';
+      const classObj = ALL_CHURCH_CLASSES[student.classId] || { name: 'فصل إعدادي' };
+
+      student.totalPoints += pts;
+      const logEntry = addStudentLog(student, {
+        category: 'reward',
+        title: `مكافأة تشجيعية: ${reason}`,
+        details: 'نقاط إضافية من الخادم',
+        points: pts
+      });
+      addServantAuditLog({
+        type: 'reward',
+        targetName: student.name,
+        targetClass: classObj.name,
+        title: `منح مكافأة تشجيعية: ${reason}`,
+        details: `تم إضافة +${pts} نقطة إضافية`,
+        pointsDelta: pts
+      });
+
+      saveLocalState();
+      if (window.FirebaseBridge) {
+        window.FirebaseBridge.atomicStudentMutation(studentId, {
+          pointsDelta: pts,
+          newLogs: [logEntry]
+        });
+      }
+
+      closeModal();
+      renderScreen();
+      triggerFloatingPoints(studentId, `+${pts}`, 'positive');
+      showToast(`تم منح +${pts} نقطة لـ ${student.name} 🌟`, 'success');
+    }
+
+    // POINT DEDUCTION MODAL (نظام خصم النقاط)
+    function openDeductModal(studentId) {
+      const student = state.students.find(s => s.id === studentId);
+      if (!student) return;
+
+      const reasons = [
+        'عدم الالتزام بالهدوء والنظام في الفصل',
+        'سلوك غير لائق مع زمايله',
+        'عدم احترام وقت الصلاة أو القداس',
+        'استخدام الموبايل أثناء الدرس',
+        'تأخير متكرر بدون عذر'
+      ];
+
+      const modalRoot = document.getElementById('modal-root');
+      modalRoot.innerHTML = `
+        <div class="fixed inset-0 bg-slate-950/65 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center modal-backdrop" onclick="closeModal(event)">
+          <div class="bg-white w-full max-w-[480px] rounded-t-3xl sm:rounded-3xl p-5 bottom-sheet shadow-2xl space-y-4" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2.5">
+                <div class="w-10 h-10 rounded-2xl bg-rose-100 text-crimson-700 flex items-center justify-center">
+                  <i data-lucide="minus-circle" class="w-5 h-5"></i>
+                </div>
+                <div>
+                  <h3 class="text-sm font-black text-crimson-800">خصم نقاط من مخدوم</h3>
+                  <p class="text-[11px] text-slate-500 font-bold">
+                    المخدوم: <span class="text-slate-900">${student.name}</span> (الرصيد الحالي: ${student.totalPoints} نقطة)
+                  </p>
+                </div>
+              </div>
+              <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center">
+                <i data-lucide="x" class="w-4 h-4"></i>
+              </button>
+            </div>
+
+            <div>
+              <label class="block text-xs font-extrabold text-slate-700 mb-2">عدد النقاط المراد خصمها:</label>
+              <div class="grid grid-cols-5 gap-1.5">
+                ${[5, 10, 15, 20].map(pts => `
+                  <button type="button" onclick="selectDeductAmount(${pts})" id="deduct-amt-${pts}"
+                    class="deduct-amt-btn py-2.5 rounded-xl border font-black text-sm transition ${pts === 5 ? 'bg-crimson-700 text-white border-crimson-800' : 'bg-rose-50/60 text-crimson-800 border-rose-200'}">
+                    -${pts}
+                  </button>
+                `).join('')}
+                <input type="number" id="custom-deduct-input" min="1" max="500" placeholder="مخصص"
+                  oninput="if(this.value) selectCustomDeduct(this.value)"
+                  class="py-2 px-1.5 text-center rounded-xl border border-rose-200 bg-rose-50/40 font-black text-xs text-crimson-900 focus:outline-none focus:border-crimson-700" />
+              </div>
+              <input type="hidden" id="selected-deduct-points" value="5" />
+            </div>
+
+            <div>
+              <label class="block text-xs font-extrabold text-slate-700 mb-2">سبب الخصم (يُحفظ في سجل المخدوم وسجل الخادم):</label>
+              <div class="flex flex-wrap gap-1.5 mb-2">
+                ${reasons.map(r => `
+                  <button type="button" onclick="document.getElementById('deduct-reason-input').value = '${r}'"
+                    class="bg-rose-50 hover:bg-rose-100 text-crimson-800 border border-rose-200 text-[11px] font-bold px-2.5 py-1 rounded-xl text-right">
+                    ${r}
+                  </button>
+                `).join('')}
+              </div>
+              <input type="text" id="deduct-reason-input" value="عدم الالتزام بالهدوء والنظام في الفصل"
+                class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-xs font-bold text-slate-800" />
+            </div>
+
+            <button onclick="submitDeduction('${student.id}')" class="w-full bg-crimson-700 hover:bg-crimson-800 text-white font-extrabold text-sm py-3 rounded-2xl shadow-md">
+              تأكيد خصم النقاط
+            </button>
+          </div>
+        </div>
+      `;
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function selectDeductAmount(pts) {
+      document.getElementById('selected-deduct-points').value = pts;
+      const customInp = document.getElementById('custom-deduct-input');
+      if (customInp) customInp.value = '';
+      document.querySelectorAll('.deduct-amt-btn').forEach(btn => {
+        btn.className = 'deduct-amt-btn py-2.5 rounded-xl border font-black text-sm transition bg-rose-50/60 text-crimson-800 border-rose-200';
+      });
+      const activeBtn = document.getElementById(`deduct-amt-${pts}`);
+      if (activeBtn) activeBtn.className = 'deduct-amt-btn py-2.5 rounded-xl border font-black text-sm transition bg-crimson-700 text-white border-crimson-800';
+    }
+
+    function selectCustomDeduct(val) {
+      document.getElementById('selected-deduct-points').value = val;
+      document.querySelectorAll('.deduct-amt-btn').forEach(btn => {
+        btn.className = 'deduct-amt-btn py-2.5 rounded-xl border font-black text-sm transition bg-rose-50/60 text-crimson-800 border-rose-200';
+      });
+    }
+
+    function submitDeduction(studentId) {
+      const student = state.students.find(s => s.id === studentId);
+      if (!student) return;
+      const pts = Math.max(1, parseInt(document.getElementById('selected-deduct-points').value || '5', 10));
+      const reason = document.getElementById('deduct-reason-input').value.trim() || 'ملاحظة سلوكية';
+      const classObj = ALL_CHURCH_CLASSES[student.classId] || { name: 'فصل إعدادي' };
+
+      const actualDeduct = Math.min(student.totalPoints, pts);
+      student.totalPoints = Math.max(0, student.totalPoints - pts);
+
+      const logEntry = addStudentLog(student, {
+        category: 'deduct',
+        title: `خصم نقاط: ${reason}`,
+        details: `تنبيه تربوي من الخادم بتاريخ ${formatArabicDate(state.selectedDate)}`,
+        points: -pts
+      });
+
+      addServantAuditLog({
+        type: 'deduct',
+        targetName: student.name,
+        targetClass: classObj.name,
+        title: `خصم نقاط: ${reason}`,
+        details: `تم خصم -${pts} نقطة من رصيد المخدوم`,
+        pointsDelta: -pts
+      });
+
+      saveLocalState();
+      if (window.FirebaseBridge && actualDeduct > 0) {
+        window.FirebaseBridge.atomicStudentMutation(studentId, {
+          pointsDelta: -actualDeduct,
+          newLogs: [logEntry]
+        });
+      } else if (window.FirebaseBridge) {
+        window.FirebaseBridge.atomicStudentMutation(studentId, {
+          pointsDelta: 0,
+          newLogs: [logEntry]
+        });
+      }
+
+      closeModal();
+      renderScreen();
+      triggerFloatingPoints(studentId, `-${pts}`, 'negative');
+      showToast(`تم خصم -${pts} نقطة من ${student.name} وتسجيل السبب في الـ Log`, 'warning');
     }
 
     // ==========================================
@@ -2549,7 +3070,7 @@
     }
 
     // ==========================================
-    // 10. SERVANT SELF-PROFILE MODAL (FEATURE D - PART 1)
+    // 10. SERVANT SELF-PROFILE MODAL
     // ==========================================
     let tempSelfProfilePhoto = '';
 
@@ -2673,7 +3194,10 @@
         });
       }
 
-      saveState(true);
+      saveLocalState();
+      if (window.FirebaseBridge) {
+        window.FirebaseBridge.pushSettingsMeta();
+      }
       closeModal();
       renderScreen();
       showToast('تم حفظ بيانات حسابك بنجاح ✅', 'success');
@@ -2681,10 +3205,9 @@
 
     // ==========================================
     // 11. EXCLUSIVE MAIN ADMIN CONTROL PANEL (⚙️)
-    //     TABS: POINTS & STREAKS | STUDENTS | SERVANTS & AUDIT LOG | LOGOS & CLOUD
     // ==========================================
     let adminPanelState = {
-      tab: 'points_rules', // 'points_rules' | 'students' | 'servants' | 'logos_cloud'
+      tab: 'points_rules',
       editingStudentId: null,
       editingServantId: null,
       tempStudentPhoto: '',
@@ -2693,7 +3216,7 @@
       relativeSearchQuery: '',
       adminStudentListFilter: 'all',
       inspectingServantId: null,
-      servantLogFilter: 'all' // 'all' | 'profile_edit' | 'attendance' | 'reward' | 'spiritual' | 'student_edit'
+      servantLogFilter: 'all'
     };
 
     function openAdminControlPanel(tabName = 'points_rules', editStudentId = null, editServantId = null) {
@@ -2916,7 +3439,6 @@
                     }).join('')}
                   </div>
 
-                  <!-- Add Custom Streak Rule -->
                   <form onsubmit="addNewStreakRule(event)" class="pt-2.5 border-t border-amber-200/70 space-y-2">
                     <span class="block font-black text-amber-950 text-[11px]">+ إضافة قاعدة Streak جديدة لأي بند:</span>
                     <div class="grid grid-cols-3 gap-1.5">
@@ -3189,11 +3711,15 @@
                   <div class="flex items-center justify-between">
                     <h4 class="font-black text-slate-900 flex items-center gap-1.5">
                       <i data-lucide="cloud" class="w-4 h-4 text-royal-700"></i>
-                      <span>المزامنة السحابية المشتركة (Firebase)</span>
+                      <span>المزامنة السحابية الذرية (بدون تضارب)</span>
                     </h4>
-                    <span class="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full ${isConnected ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
-                      ${isConnected ? 'متصل بالسحابة لحظياً 🟢' : 'تخزين محلي'}
+                    <span class="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full ${isConnected && navigator.onLine ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
+                      ${isConnected && navigator.onLine ? 'متصل بالسحابة لحظياً 🟢' : 'وضع أوفلاين (محفوظ) 🟡'}
                     </span>
+                  </div>
+
+                  <div class="bg-emerald-50/70 border border-emerald-200 rounded-xl p-2.5 text-[11px] text-emerald-950 font-semibold leading-relaxed">
+                    ✅ التطبيق مزوّد بمزامنة ذرية (Atomic Sync) وذاكرة أوفلاين دائمة: حتى لو الشبكة انقطعت داخل الكنيسة أو قام خادمان بإضافة مكافآت أو خصومات في نفس اللحظة، تُحفظ كل الحركات وتُجمع تلقائياً بدون أي تضارب.
                   </div>
 
                   ${!isConnected && cloudError ? `
@@ -3211,9 +3737,6 @@
                     </div>
                   ` : ''}
 
-                  <p class="text-[11px] text-slate-600 leading-relaxed">
-                    بيانات مشروع <b>felomina-sunday-schools</b> مثبتة تلقائياً في الكود ليتصل كل الخدام فور فتح التطبيق:
-                  </p>
                   <textarea id="firebase-config-textarea" rows="6" dir="ltr" placeholder='const firebaseConfig = { apiKey: "...", projectId: "..." };'
                     class="w-full bg-slate-900 text-emerald-300 font-mono text-[11px] p-3 rounded-xl border border-slate-700 focus:outline-none">${formattedCfgText}</textarea>
 
@@ -3293,7 +3816,8 @@
 
     function resetCustomLogo(logoKey) {
       state.customLogos[logoKey] = '';
-      saveState(true);
+      saveLocalState();
+      if (window.FirebaseBridge) window.FirebaseBridge.pushSettingsMeta();
       renderAdminControlPanelModal();
       renderScreen();
       showToast('تمت استعادة اللوجو الافتراضي ✅', 'info');
@@ -3326,29 +3850,21 @@
       }
 
       localStorage.setItem(CLOUD_CONFIG_KEY, JSON.stringify(cfg));
-      if (window.FirebaseBridge) {
-        const res = window.FirebaseBridge.connect(cfg, applyRemoteSnapshot);
-        if (res.ok) {
-          showToast('جاري التحقق من الاتصال بقاعدة بيانات السحابة... ☁️', 'info');
-          renderAdminControlPanelModal();
-          if (window.lucide) lucide.createIcons();
-        } else {
-          showToast(`فشل الاتصال: ${res.error}`, 'warning');
-        }
-      }
+      window.bootFirebaseIfConfigured();
+      showToast('جاري التحقق من الاتصال بقاعدة بيانات السحابة... ☁️', 'info');
+      renderAdminControlPanelModal();
+      if (window.lucide) lucide.createIcons();
     }
 
     function resetToDefaultFirebase() {
       localStorage.removeItem(CLOUD_CONFIG_KEY);
-      if (window.FirebaseBridge) {
-        window.FirebaseBridge.connect(DEFAULT_FIREBASE_CONFIG, applyRemoteSnapshot);
-      }
+      window.bootFirebaseIfConfigured();
       showToast('تمت إعادة ضبط الإعدادات الافتراضية للمشروع ☁️', 'info');
       renderAdminControlPanelModal();
       if (window.lucide) lucide.createIcons();
     }
 
-    // Servant Audit Log Inspector (Admin Only - Feature D Part 2)
+    // Servant Audit Log Inspector (Admin Only - includes Deduct filter!)
     function renderServantAuditInspector(servantId, filterType) {
       const srv = state.servants.find(s => s.id === servantId);
       if (!srv) return '';
@@ -3359,10 +3875,11 @@
 
       const filters = [
         { id: 'all', label: 'الكل' },
-        { id: 'profile_edit', label: 'تعديلات بروفايله' },
         { id: 'attendance', label: 'الحضور والنقاط' },
         { id: 'reward', label: 'المكافآت' },
+        { id: 'deduct', label: 'الخصومات' },
         { id: 'spiritual', label: 'الاعتراف والكتاب' },
+        { id: 'profile_edit', label: 'تعديلات بروفايله' },
         { id: 'student_edit', label: 'تعديلات المخدومين' }
       ];
 
@@ -3405,6 +3922,7 @@
                   profile_edit: { label: 'تعديل بروفايله', cls: 'bg-purple-100 text-purple-900', dot: 'bg-purple-600' },
                   attendance: { label: 'حضور ونقاط', cls: 'bg-blue-100 text-royal-900', dot: 'bg-blue-600' },
                   reward: { label: 'مكافأة', cls: 'bg-amber-100 text-amber-900', dot: 'bg-amber-500' },
+                  deduct: { label: 'خصم نقاط', cls: 'bg-rose-100 text-crimson-800', dot: 'bg-crimson-600' },
                   spiritual: { label: 'اعتراف / كتاب مقدس', cls: 'bg-emerald-100 text-emerald-900', dot: 'bg-emerald-600' },
                   student_edit: { label: 'تعديل مخدوم', cls: 'bg-slate-200 text-slate-800', dot: 'bg-slate-600' }
                 };
@@ -3438,7 +3956,8 @@
       const item = getPointItemById(itemId);
       if (!item) return;
       item[field] = value;
-      saveState(true);
+      saveLocalState();
+      if (window.FirebaseBridge) window.FirebaseBridge.pushSettingsMeta();
       renderScreen();
       showToast('تم تحديث إعدادات البند ✅', 'success');
     }
@@ -3447,7 +3966,8 @@
       const item = getPointItemById(itemId);
       if (!item) return;
       item.active = !item.active;
-      saveState(true);
+      saveLocalState();
+      if (window.FirebaseBridge) window.FirebaseBridge.pushSettingsMeta();
       renderAdminControlPanelModal();
       renderScreen();
       showToast(item.active ? `تم تفعيل "${item.title}"` : `تم تعطيل "${item.title}"`, 'info');
@@ -3472,7 +3992,8 @@
         category: 'custom'
       });
 
-      saveState(true);
+      saveLocalState();
+      if (window.FirebaseBridge) window.FirebaseBridge.pushSettingsMeta();
       renderAdminControlPanelModal();
       renderScreen();
       showToast(`تم إضافة بند "${title}" (+${points} نقاط) لكل الخدام 🎉`, 'success');
@@ -3481,7 +4002,8 @@
     function deleteCustomPointItem(itemId) {
       state.pointItems = state.pointItems.filter(i => i.id !== itemId);
       state.streakRules = state.streakRules.filter(r => r.targetItemId !== itemId);
-      saveState(true);
+      saveLocalState();
+      if (window.FirebaseBridge) window.FirebaseBridge.pushSettingsMeta();
       renderAdminControlPanelModal();
       renderScreen();
       showToast('تم حذف البند المخصص', 'info');
@@ -3491,7 +4013,8 @@
       const rule = state.streakRules.find(r => r.id === ruleId);
       if (!rule) return;
       rule.enabled = !rule.enabled;
-      saveState(true);
+      saveLocalState();
+      if (window.FirebaseBridge) window.FirebaseBridge.pushSettingsMeta();
       renderAdminControlPanelModal();
       renderScreen();
       showToast(rule.enabled ? 'تم تفعيل قاعدة الـ Streak 🔥' : 'تم إيقاف قاعدة الـ Streak', 'info');
@@ -3501,7 +4024,8 @@
       const rule = state.streakRules.find(r => r.id === ruleId);
       if (!rule) return;
       rule[field] = Math.max(1, value);
-      saveState(true);
+      saveLocalState();
+      if (window.FirebaseBridge) window.FirebaseBridge.pushSettingsMeta();
       renderScreen();
       showToast('تم تحديث قاعدة الـ Streak ✅', 'success');
     }
@@ -3524,13 +4048,14 @@
         icon: targetItem.icon || '🔥'
       });
 
-      saveState(true);
+      saveLocalState();
+      if (window.FirebaseBridge) window.FirebaseBridge.pushSettingsMeta();
       renderAdminControlPanelModal();
       renderScreen();
       showToast(`تم إضافة قاعدة Streak: كل ${milestone} مرات = +${bonusPoints} نقطة 🔥`, 'success');
     }
 
-    // Smart Relatives Autocomplete & Pinning Logic (Preserved)
+    // Smart Relatives Autocomplete & Pinning Logic
     function handleRelativeSearchInput(val) {
       adminPanelState.relativeSearchQuery = val;
       const resultsBox = document.getElementById('relative-autocomplete-results');
@@ -3662,7 +4187,8 @@
           canvas.height = 280;
           canvas.getContext('2d').drawImage(img, 0, 0, 280, 280);
           state.customLogos[logoKey] = canvas.toDataURL('image/png', 0.85);
-          saveState(true);
+          saveLocalState();
+          if (window.FirebaseBridge) window.FirebaseBridge.pushSettingsMeta();
           renderAdminControlPanelModal();
           renderScreen();
           showToast('تم تحديث اللوجو بنجاح ✨', 'success');
@@ -3771,6 +4297,7 @@
             details: detailStr,
             pointsDelta: 0
           });
+          if (window.FirebaseBridge) window.FirebaseBridge.saveStudentFullDoc(state.students[idx]);
           showToast(`تم تحديث بيانات ${name} وتسجيل التعديل في الـ Log ✅`, 'success');
         }
       } else {
@@ -3805,6 +4332,7 @@
           pointsDelta: totalPoints
         });
         state.students.unshift(newStudent);
+        if (window.FirebaseBridge) window.FirebaseBridge.saveStudentFullDoc(newStudent);
         showToast(`تم إضافة ${name} بنجاح 🎉`, 'success');
       }
 
@@ -3825,17 +4353,19 @@
           } else if (existingBack.relation !== backRelation) {
             existingBack.relation = backRelation;
           }
+          if (window.FirebaseBridge) window.FirebaseBridge.saveStudentFullDoc(targetSt);
         }
       });
 
-      saveState(true);
+      saveLocalState();
       openAdminControlPanel('students');
       renderScreen();
     }
 
     function adminDeleteStudent(studentId) {
       state.students = state.students.filter(s => s.id !== studentId);
-      saveState(true);
+      saveLocalState();
+      if (window.FirebaseBridge) window.FirebaseBridge.deleteStudentDoc(studentId);
       openAdminControlPanel('students');
       renderScreen();
       showToast('تم حذف المخدوم', 'info');
@@ -3875,7 +4405,8 @@
         showToast(`تم إنشاء حساب الخادم ${name} بنجاح ✅`, 'success');
       }
 
-      saveState(true);
+      saveLocalState();
+      if (window.FirebaseBridge) window.FirebaseBridge.pushSettingsMeta();
       openAdminControlPanel('servants');
       renderScreen();
     }
@@ -3883,14 +4414,15 @@
     function adminDeleteServant(srvId) {
       if (srvId === 'srv-admin') return;
       state.servants = state.servants.filter(s => s.id !== srvId);
-      saveState(true);
+      saveLocalState();
+      if (window.FirebaseBridge) window.FirebaseBridge.pushSettingsMeta();
       openAdminControlPanel('servants');
       renderScreen();
       showToast('تم حذف حساب الخادم', 'info');
     }
 
     // ==========================================
-    // 12. STUDENT PROFILE WITH DEDICATED LOGS (INFO | CONFESSION | BIBLE | MASTER LOG)
+    // 12. STUDENT PROFILE WITH DEDICATED LOGS
     // ==========================================
     function openStudentProfile(studentId, initialTab = 'info') {
       const student = state.students.find(s => s.id === studentId);
@@ -3950,7 +4482,7 @@
                 </div>
               </div>
 
-              <!-- 4 Profile Tabs: البيانات | الاعتراف | الكتاب المقدس | Log -->
+              <!-- 4 Profile Tabs -->
               <div class="mt-3.5 grid grid-cols-4 gap-1 bg-royal-950/60 p-1 rounded-2xl border border-white/10 text-[10px] font-black">
                 <button onclick="openStudentProfile('${student.id}', 'info')"
                   class="py-2 rounded-xl transition ${initialTab === 'info' ? 'bg-white text-royal-950 shadow-xs' : 'text-blue-200 hover:text-white'}">
@@ -4057,7 +4589,6 @@
               ` : ''}
 
               ${initialTab === 'confession' ? `
-                <!-- DEDICATED CONFESSION LOG TAB -->
                 <div class="bg-white rounded-2xl p-3.5 border ${overdue ? 'border-amber-300 bg-amber-50/40' : 'border-slate-200'} flex items-center justify-between gap-2">
                   <div>
                     <div class="flex items-center gap-1.5">
@@ -4100,7 +4631,6 @@
               ` : ''}
 
               ${initialTab === 'bible' ? `
-                <!-- DEDICATED BIBLE READING LOG TAB -->
                 <div class="bg-white rounded-2xl p-3.5 border border-amber-200 flex items-center justify-between gap-2">
                   <div>
                     <h4 class="text-xs font-black text-amber-950">📖 سجل المواظبة على الكتاب المقدس</h4>
@@ -4137,10 +4667,9 @@
               ` : ''}
 
               ${initialTab === 'log' ? `
-                <!-- MASTER CHRONOLOGICAL LOG TAB -->
                 <div class="bg-blue-50 border border-blue-200 rounded-2xl p-3 flex items-center gap-2 text-[11px] font-bold text-royal-900">
                   <i data-lucide="history" class="w-4 h-4 text-royal-700 shrink-0"></i>
-                  <span>سجل شامل بجميع التعديلات والحضور والـ Streak والمكافآت بالتاريخ والساعة واسم الخادم:</span>
+                  <span>سجل شامل بجميع التعديلات والحضور والمكافآت والخصومات بالتاريخ والساعة واسم الخادم:</span>
                 </div>
 
                 ${logs.length === 0 ? `
@@ -4152,16 +4681,17 @@
                     ${logs.map(item => {
                       const isEdit = item.category === 'edit';
                       const isStreak = item.category === 'streak';
+                      const isDeduct = item.category === 'deduct' || item.points < 0;
                       const dotColor = isEdit
                         ? 'bg-blue-600 ring-blue-100'
                         : isStreak
                           ? 'bg-amber-500 ring-amber-100'
-                          : item.points >= 0
-                            ? 'bg-emerald-600 ring-emerald-100'
-                            : 'bg-crimson-600 ring-rose-100';
+                          : isDeduct
+                            ? 'bg-crimson-600 ring-rose-100'
+                            : 'bg-emerald-600 ring-emerald-100';
 
                       return `
-                        <div class="relative bg-white rounded-2xl p-3.5 border border-slate-200 shadow-2xs space-y-1.5">
+                        <div class="relative bg-white rounded-2xl p-3.5 border ${isDeduct ? 'border-rose-200' : 'border-slate-200'} shadow-2xs space-y-1.5">
                           <span class="w-3 h-3 rounded-full ${dotColor} ring-4 absolute -right-[23px] top-4"></span>
 
                           <div class="flex items-start justify-between gap-2">
@@ -4207,119 +4737,6 @@
       if (window.lucide) lucide.createIcons();
     }
 
-    function openBonusModal(studentId) {
-      const student = state.students.find(s => s.id === studentId);
-      if (!student) return;
-
-      const reasons = [
-        'حفظ الألحان والمردات',
-        'مسابقة الكتاب المقدس',
-        'سلوك متميز والتزام',
-        'روح الخدمة ومساعدة زمايله',
-        'إحضار صديق جديد للخدمة'
-      ];
-
-      const modalRoot = document.getElementById('modal-root');
-      modalRoot.innerHTML = `
-        <div class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center modal-backdrop" onclick="closeModal(event)">
-          <div class="bg-white w-full max-w-[480px] rounded-t-3xl sm:rounded-3xl p-5 bottom-sheet shadow-2xl space-y-4" onclick="event.stopPropagation()">
-            <div class="flex items-center justify-between">
-              <div>
-                <h3 class="text-sm font-black text-slate-900">منح نقاط مكافأة</h3>
-                <p class="text-[11px] text-slate-500 font-bold">للمخدوم: <span class="text-royal-800">${student.name}</span></p>
-              </div>
-              <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center">
-                <i data-lucide="x" class="w-4 h-4"></i>
-              </button>
-            </div>
-
-            <div>
-              <label class="block text-xs font-extrabold text-slate-700 mb-2">عدد النقاط:</label>
-              <div class="grid grid-cols-5 gap-1.5">
-                ${[5, 10, 15, 20].map(pts => `
-                  <button type="button" onclick="selectBonusAmount(${pts})" id="bonus-amt-${pts}"
-                    class="bonus-amt-btn py-2.5 rounded-xl border font-black text-sm transition ${pts === 10 ? 'bg-royal-900 text-gold-400 border-royal-900' : 'bg-slate-50 text-slate-700 border-slate-200'}">
-                    +${pts}
-                  </button>
-                `).join('')}
-                <input type="number" id="custom-bonus-input" min="1" max="500" placeholder="مخصص"
-                  oninput="if(this.value) selectCustomBonus(this.value)"
-                  class="py-2 px-1.5 text-center rounded-xl border border-slate-200 bg-slate-50 font-black text-xs focus:outline-none focus:border-royal-800" />
-              </div>
-              <input type="hidden" id="selected-bonus-points" value="10" />
-            </div>
-
-            <div>
-              <label class="block text-xs font-extrabold text-slate-700 mb-2">سبب المكافأة:</label>
-              <div class="flex flex-wrap gap-1.5 mb-2">
-                ${reasons.map(r => `
-                  <button type="button" onclick="document.getElementById('bonus-reason-input').value = '${r}'"
-                    class="bg-blue-50 hover:bg-blue-100 text-royal-800 border border-blue-200 text-[11px] font-bold px-2.5 py-1 rounded-xl">
-                    ${r}
-                  </button>
-                `).join('')}
-              </div>
-              <input type="text" id="bonus-reason-input" value="حفظ الألحان والمردات"
-                class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-xs font-bold text-slate-800" />
-            </div>
-
-            <button onclick="submitBonus('${student.id}')" class="w-full bg-royal-900 text-white font-extrabold text-sm py-3 rounded-2xl shadow-md">
-              إضافة النقاط للمخدوم
-            </button>
-          </div>
-        </div>
-      `;
-      if (window.lucide) lucide.createIcons();
-    }
-
-    function selectBonusAmount(pts) {
-      document.getElementById('selected-bonus-points').value = pts;
-      const customInp = document.getElementById('custom-bonus-input');
-      if (customInp) customInp.value = '';
-      document.querySelectorAll('.bonus-amt-btn').forEach(btn => {
-        btn.className = 'bonus-amt-btn py-2.5 rounded-xl border font-black text-sm transition bg-slate-50 text-slate-700 border-slate-200';
-      });
-      const activeBtn = document.getElementById(`bonus-amt-${pts}`);
-      if (activeBtn) activeBtn.className = 'bonus-amt-btn py-2.5 rounded-xl border font-black text-sm transition bg-royal-900 text-gold-400 border-royal-900';
-    }
-
-    function selectCustomBonus(val) {
-      document.getElementById('selected-bonus-points').value = val;
-      document.querySelectorAll('.bonus-amt-btn').forEach(btn => {
-        btn.className = 'bonus-amt-btn py-2.5 rounded-xl border font-black text-sm transition bg-slate-50 text-slate-700 border-slate-200';
-      });
-    }
-
-    function submitBonus(studentId) {
-      const student = state.students.find(s => s.id === studentId);
-      if (!student) return;
-      const pts = Math.max(1, parseInt(document.getElementById('selected-bonus-points').value || '10', 10));
-      const reason = document.getElementById('bonus-reason-input').value.trim() || 'مكافأة تشجيعية';
-      const classObj = ALL_CHURCH_CLASSES[student.classId] || { name: 'فصل إعدادي' };
-
-      student.totalPoints += pts;
-      addStudentLog(student, {
-        category: 'reward',
-        title: `مكافأة تشجيعية: ${reason}`,
-        details: 'نقاط إضافية من الخادم',
-        points: pts
-      });
-      addServantAuditLog({
-        type: 'reward',
-        targetName: student.name,
-        targetClass: classObj.name,
-        title: `منح مكافأة تشجيعية: ${reason}`,
-        details: `تم إضافة +${pts} نقطة إضافية`,
-        pointsDelta: pts
-      });
-
-      saveState(true);
-      closeModal();
-      renderScreen();
-      triggerFloatingPoints(studentId, `+${pts}`);
-      showToast(`تم منح +${pts} نقطة لـ ${student.name} 🌟`, 'success');
-    }
-
     function closeModal(event) {
       if (event && event.target !== event.currentTarget) return;
       document.getElementById('modal-root').innerHTML = '';
@@ -4334,7 +4751,7 @@
       const styles = {
         success: 'bg-emerald-900/95 text-white border-emerald-500/40',
         info: 'bg-royal-950/95 text-white border-blue-400/30',
-        warning: 'bg-amber-900/95 text-amber-50 border-amber-400/40'
+        warning: 'bg-crimson-800/95 text-rose-50 border-rose-400/40'
       };
       toast.className = `px-4 py-2.5 rounded-2xl border shadow-xl text-xs font-bold flex items-center gap-2 backdrop-blur-md transition-all duration-300 ${styles[type] || styles.info}`;
       toast.innerHTML = `<span>${message}</span>`;
@@ -4397,7 +4814,6 @@
       renderScreen();
       window.bootFirebaseIfConfigured();
 
-      // Register Service Worker for PWA & Offline Support
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.register('./sw.js').catch(() => {});
       }
