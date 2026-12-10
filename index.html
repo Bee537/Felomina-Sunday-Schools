@@ -10,7 +10,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="سفراء المسيح" />
-  <link rel="manifest" href="manifest.json" />
+  <link rel="manifest" href="./manifest.json" />
+
+  <!-- Firebase v10.12.2 Compat SDKs (Reliable Out-of-the-Box Cloud Sync) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -161,93 +165,122 @@
     <div id="modal-root"></div>
   </div>
 
-  <!-- Firebase Firestore Modular Bridge -->
-  <script type="module">
-    import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-    import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+  <script>
+    // ==========================================
+    // 1. VERSION, STORAGE KEYS, PRE-EMBEDDED FIREBASE CONFIG & POINT ITEMS
+    // ==========================================
+    const APP_VERSION = 'V1.1-261210';
+    const STORAGE_KEY = 'haram_city_sofaraa_almaseeh_v1_1';
+    const CLOUD_CONFIG_KEY = 'haram_city_firebase_cfg_v1_1';
 
+    // Pre-embedded Firebase Config so all servants connect automatically out-of-the-box
+    const DEFAULT_FIREBASE_CONFIG = {
+      apiKey: "AIzaSyBPtVHNpnpcYUn1amUCSVrl5vdawGHss28",
+      authDomain: "felomina-sunday-schools.firebaseapp.com",
+      projectId: "felomina-sunday-schools",
+      storageBucket: "felomina-sunday-schools.firebasestorage.app",
+      messagingSenderId: "264622141318",
+      appId: "1:264622141318:web:62b546431033e9f82e8607",
+      measurementId: "G-36ZF5BK2Z1"
+    };
+
+    // Firebase Firestore Bridge (Compat SDK + Real-time onSnapshot + Diagnostics)
     window.FirebaseBridge = {
       db: null,
       unsubscribe: null,
       isConnected: false,
       lastError: null,
+      isPermissionError: false,
 
-      async connect(configObj, onRemoteData, customAppId = "haram_city_prep_v11") {
+      connect(configObj, onRemoteData) {
         try {
           if (!configObj || !configObj.projectId || !configObj.apiKey) {
             throw new Error("بيانات firebaseConfig غير مكتملة (تأكد من apiKey و projectId)");
           }
-          const appName = "HaramCitySundaySchool_" + configObj.projectId;
-          const existing = getApps().find(a => a.name === appName);
-          const app = existing || initializeApp(configObj, appName);
-          const auth = getAuth(app);
-
-          if (typeof __initial_auth_token !== "undefined" && __initial_auth_token) {
-            await signInWithCustomToken(auth, __initial_auth_token);
-          } else {
-            await signInAnonymously(auth);
+          if (typeof firebase === 'undefined') {
+            throw new Error("مكتبة Firebase لم تُحمّل بعد، تأكد من اتصال الإنترنت");
           }
 
-          this.db = getFirestore(app);
-          if (this.unsubscribe) this.unsubscribe();
+          const appName = "FelominaSundaySchool_" + configObj.projectId;
+          const existing = firebase.apps.find(a => a.name === appName);
+          const app = existing || firebase.initializeApp(configObj, appName);
+          this.db = app.firestore();
 
-          const stateDocRef = doc(this.db, "artifacts", customAppId, "public", "data", "sunday_school", "main_state");
-          this.unsubscribe = onSnapshot(stateDocRef, (snapshot) => {
+          if (this.unsubscribe) {
+            this.unsubscribe();
+            this.unsubscribe = null;
+          }
+
+          const docRef = this.db.collection("sundayschool_app").doc("shared_state");
+
+          // Initial check + Real-time listener
+          docRef.get().then((docSnap) => {
             this.isConnected = true;
             this.lastError = null;
-            if (window.updateCloudStatusUI) window.updateCloudStatusUI(true);
-            if (snapshot.exists()) {
+            this.isPermissionError = false;
+            window.updateCloudStatusUI(true);
+
+            // Push initial local seed if cloud document doesn't exist yet
+            if (!docSnap.exists) {
+              const currentLocal = localStorage.getItem(STORAGE_KEY);
+              if (currentLocal) {
+                docRef.set({
+                  payload: currentLocal,
+                  updatedAt: new Date().toISOString()
+                }, { merge: true }).catch(() => {});
+              }
+            }
+          }).catch((err) => {
+            this._handleFirestoreError(err);
+          });
+
+          this.unsubscribe = docRef.onSnapshot((snapshot) => {
+            this.isConnected = true;
+            this.lastError = null;
+            this.isPermissionError = false;
+            window.updateCloudStatusUI(true);
+
+            if (snapshot.exists) {
               const remoteData = snapshot.data();
               if (remoteData && remoteData.payload) {
                 onRemoteData(JSON.parse(remoteData.payload));
               }
             }
           }, (err) => {
-            console.error("Firestore Snapshot Error:", err);
-            this.isConnected = false;
-            this.lastError = err.message;
-            if (window.updateCloudStatusUI) window.updateCloudStatusUI(false, err.message);
+            this._handleFirestoreError(err);
           });
 
-          this._docPath = { appId: customAppId };
           return { ok: true };
         } catch (err) {
-          this.isConnected = false;
-          this.lastError = err.message;
-          if (window.updateCloudStatusUI) window.updateCloudStatusUI(false, err.message);
+          this._handleFirestoreError(err);
           return { ok: false, error: err.message };
         }
       },
 
+      _handleFirestoreError(err) {
+        console.error("Firestore Sync Error:", err);
+        this.isConnected = false;
+        const msg = (err && err.message) ? err.message : String(err);
+        const code = (err && err.code) ? err.code : '';
+        this.isPermissionError = code === 'permission-denied' || /permission|insufficient/i.test(msg);
+        this.lastError = this.isPermissionError
+          ? "تم الوصول لمشروع Firebase، لكن قواعد الأمان (Firestore Rules) تمنع القراءة/الكتابة. افتح Firestore Database > Rules في Firebase واجعلها: allow read, write: if true; ثم اضغط Publish."
+          : msg;
+        window.updateCloudStatusUI(false, this.lastError);
+      },
+
       async pushState(dataObj) {
-        if (!this.db || !this.isConnected || !this._docPath) return;
+        if (!this.db || !this.isConnected) return;
         try {
-          const stateDocRef = doc(this.db, "artifacts", this._docPath.appId, "public", "data", "sunday_school", "main_state");
-          await setDoc(stateDocRef, {
+          await this.db.collection("sundayschool_app").doc("shared_state").set({
             payload: JSON.stringify(dataObj),
             updatedAt: new Date().toISOString()
           }, { merge: true });
         } catch (err) {
-          console.error("Firestore Push Error:", err);
+          this._handleFirestoreError(err);
         }
       }
     };
-
-    window.addEventListener("DOMContentLoaded", () => {
-      if (window.bootFirebaseIfConfigured) {
-        window.bootFirebaseIfConfigured();
-      }
-    });
-  </script>
-
-  <script>
-    // ==========================================
-    // 1. VERSION, STORAGE KEYS & DYNAMIC POINT ITEMS
-    // ==========================================
-    const APP_VERSION = 'V1.1-261210';
-    const STORAGE_KEY = 'haram_city_sofaraa_almaseeh_v1_1';
-    const CLOUD_CONFIG_KEY = 'haram_city_firebase_cfg_v1_1';
 
     // Default configurable point items (Admin can edit points, toggle active, or add new items)
     const DEFAULT_POINT_ITEMS = [
@@ -945,17 +978,21 @@
       }
     }
 
+    function getActiveFirebaseConfig() {
+      try {
+        const rawCfg = localStorage.getItem(CLOUD_CONFIG_KEY);
+        if (rawCfg) {
+          const parsed = JSON.parse(rawCfg);
+          if (parsed && parsed.apiKey && parsed.projectId) return parsed;
+        }
+      } catch (e) {}
+      return DEFAULT_FIREBASE_CONFIG;
+    }
+
     window.bootFirebaseIfConfigured = function() {
       try {
-        if (typeof __firebase_config !== 'undefined' && __firebase_config) {
-          const envCfg = JSON.parse(__firebase_config);
-          const envAppId = typeof __app_id !== 'undefined' ? __app_id : 'haram_city_prep_v11';
-          window.FirebaseBridge.connect(envCfg, applyRemoteSnapshot, envAppId);
-          return;
-        }
-        const rawCfg = localStorage.getItem(CLOUD_CONFIG_KEY);
-        if (rawCfg && window.FirebaseBridge) {
-          const cfg = JSON.parse(rawCfg);
+        const cfg = getActiveFirebaseConfig();
+        if (cfg && window.FirebaseBridge) {
           window.FirebaseBridge.connect(cfg, applyRemoteSnapshot);
         }
       } catch (e) {
@@ -979,13 +1016,19 @@
 
     window.updateCloudStatusUI = function(connected, errMsg = '') {
       const dot = document.getElementById('cloud-status-dot');
-      if (!dot) return;
-      if (connected) {
-        dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse';
-        dot.title = 'متصل بالسحابة لحظياً';
-      } else {
-        dot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 border border-white/40';
-        dot.title = errMsg ? `خطأ في السحابة: ${errMsg}` : 'تخزين محلي';
+      if (dot) {
+        if (connected) {
+          dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse';
+          dot.title = 'متصل بالسحابة لحظياً 🟢';
+        } else {
+          dot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 border border-white/40';
+          dot.title = errMsg ? `تنبيه السحابة: ${errMsg}` : 'تخزين محلي';
+        }
+      }
+      // Refresh admin modal if currently open on logos_cloud tab
+      if (document.getElementById('modal-root')?.innerHTML && adminPanelState?.tab === 'logos_cloud') {
+        renderAdminControlPanelModal();
+        if (window.lucide) lucide.createIcons();
       }
     };
 
@@ -1268,7 +1311,7 @@
           <!-- Top Verse & Version Tag -->
           <div class="pt-2 z-10 space-y-2">
             <span class="inline-block bg-white/10 border border-gold-400/30 text-gold-300 text-xs font-extrabold px-4 py-1.5 rounded-full">
-              ✝️ "إِذًا نَسْعَى كَسُفَرَاءَ عَنِ الْمَسِيحِ" (٢ كو ٥ : ٢٠)
+              ✝️ "أَمَّا أَنْتَ فَاثْبُتْ عَلَى مَا تَعَلَّمْتَ وَأَيْقَنْتَ" (٢ تي ٣ : ١٤)
             </span>
           </div>
 
@@ -1602,7 +1645,8 @@
 
               <!-- Right Controls: Cloud Indicator + EXCLUSIVE MAIN ADMIN GEAR (⚙️) + Logout -->
               <div class="flex items-center gap-1.5 shrink-0">
-                <div id="cloud-status-dot" title="حالة المزامنة السحابية" class="w-2.5 h-2.5 rounded-full bg-amber-400 border border-white/40"></div>
+                <div id="cloud-status-dot" title="${window.FirebaseBridge?.isConnected ? 'متصل بالسحابة لحظياً 🟢' : 'جاري الاتصال بالسحابة...'}"
+                  class="w-2.5 h-2.5 rounded-full ${window.FirebaseBridge?.isConnected ? 'bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse' : 'bg-amber-400 border border-white/40'}"></div>
 
                 ${isMainAdmin ? `
                   <button onclick="openAdminControlPanel('points_rules')" title="لوحة تحكم الأدمن الأساسي"
@@ -2699,8 +2743,11 @@
 
       const editSt = editingStudentId ? state.students.find(s => s.id === editingStudentId) : null;
       const editSrv = editingServantId ? state.servants.find(s => s.id === editingServantId) : null;
-      const rawCfg = localStorage.getItem(CLOUD_CONFIG_KEY) || '';
+      const activeCfg = getActiveFirebaseConfig();
+      const formattedCfgText = `const firebaseConfig = ${JSON.stringify(activeCfg, null, 2)};`;
       const isConnected = window.FirebaseBridge && window.FirebaseBridge.isConnected;
+      const cloudError = window.FirebaseBridge && window.FirebaseBridge.lastError;
+      const isPermError = window.FirebaseBridge && window.FirebaseBridge.isPermissionError;
 
       const filteredAdminStudents = adminStudentListFilter === 'all'
         ? state.students
@@ -3145,21 +3192,37 @@
                       <span>المزامنة السحابية المشتركة (Firebase)</span>
                     </h4>
                     <span class="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full ${isConnected ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
-                      ${isConnected ? 'متصل بالسحابة لحظياً' : 'تخزين محلي'}
+                      ${isConnected ? 'متصل بالسحابة لحظياً 🟢' : 'تخزين محلي'}
                     </span>
                   </div>
+
+                  ${!isConnected && cloudError ? `
+                    <div class="p-3 rounded-xl border text-[11px] font-bold leading-relaxed space-y-1.5 ${isPermError ? 'bg-rose-50 border-rose-300 text-crimson-800' : 'bg-amber-50 border-amber-300 text-amber-950'}">
+                      <div class="flex items-center gap-1.5 font-black">
+                        <i data-lucide="alert-triangle" class="w-4 h-4 shrink-0"></i>
+                        <span>تنبيه من قاعدة البيانات السحابية:</span>
+                      </div>
+                      <p>${cloudError}</p>
+                      ${isPermError ? `
+                        <div class="bg-slate-900 text-emerald-300 font-mono text-[10px] p-2 rounded-lg" dir="ltr">
+                          allow read, write: if true;
+                        </div>
+                      ` : ''}
+                    </div>
+                  ` : ''}
+
                   <p class="text-[11px] text-slate-600 leading-relaxed">
-                    لربط التطبيق على سحابة مجانية مشتركة بحيث أي خادم يسجل حضور أو نقاط تظهر فوراً عند باقي الخدام، الصق كود <b>firebaseConfig</b> هنا:
+                    بيانات مشروع <b>felomina-sunday-schools</b> مثبتة تلقائياً في الكود ليتصل كل الخدام فور فتح التطبيق:
                   </p>
-                  <textarea id="firebase-config-textarea" rows="4" dir="ltr" placeholder='{"apiKey": "...", "authDomain": "...", "projectId": "...", "storageBucket": "...", "messagingSenderId": "...", "appId": "..."}'
-                    class="w-full bg-slate-900 text-emerald-300 font-mono text-[11px] p-3 rounded-xl border border-slate-700 focus:outline-none">${rawCfg}</textarea>
+                  <textarea id="firebase-config-textarea" rows="6" dir="ltr" placeholder='const firebaseConfig = { apiKey: "...", projectId: "..." };'
+                    class="w-full bg-slate-900 text-emerald-300 font-mono text-[11px] p-3 rounded-xl border border-slate-700 focus:outline-none">${formattedCfgText}</textarea>
 
                   <div class="flex gap-2">
                     <button onclick="saveAndConnectFirebase()" class="flex-1 bg-royal-900 hover:bg-royal-800 text-white font-extrabold py-2.5 rounded-xl shadow-2xs">
                       حفظ والاتصال بالسحابة
                     </button>
-                    <button onclick="disconnectFirebase()" class="bg-slate-100 text-slate-600 font-bold px-3 py-2.5 rounded-xl">
-                      فصل
+                    <button onclick="resetToDefaultFirebase()" class="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-3 py-2.5 rounded-xl">
+                      إعادة الضبط
                     </button>
                   </div>
                 </div>
@@ -3172,42 +3235,51 @@
                     <div class="flex items-center gap-2.5">
                       ${getChurchMainLogoSVG('w-12 h-12 shrink-0')}
                       <div>
-                        <span class="block font-extrabold text-slate-900">لوجو مدارس الأحد الرئيسي</span>
-                        <span class="text-[10px] text-slate-500">العذراء والشهيدة فيلومينا</span>
+                        <span class="block font-extrabold text-slate-800">لوجو الكنيسة الرئيسي</span>
+                        <span class="text-[10px] text-slate-500">يظهر في شاشة البداية</span>
                       </div>
                     </div>
-                    <label class="bg-royal-900 text-white font-bold px-2.5 py-1.5 rounded-xl cursor-pointer text-[10px]">
-                      تغيير
-                      <input type="file" accept="image/*" onchange="handleCustomLogoUpload(event, 'mainChurch')" class="hidden" />
-                    </label>
+                    <div class="flex items-center gap-1.5">
+                      <label class="bg-royal-50 text-royal-900 border border-royal-200 font-extrabold text-[10px] px-2.5 py-1.5 rounded-xl cursor-pointer">
+                        تغيير
+                        <input type="file" accept="image/*" onchange="handleCustomLogoUpload(event, 'mainChurch')" class="hidden" />
+                      </label>
+                      ${state.customLogos.mainChurch ? `<button type="button" onclick="resetCustomLogo('mainChurch')" class="text-[10px] font-bold text-crimson-700 px-2 py-1">افتراضي</button>` : ''}
+                    </div>
                   </div>
 
                   <div class="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
                     <div class="flex items-center gap-2.5">
                       ${getSofaraaLogoSVG('w-12 h-12 shrink-0')}
                       <div>
-                        <span class="block font-extrabold text-slate-900">لوجو سفراء المسيح</span>
-                        <span class="text-[10px] text-slate-500">قطاع خدمة إعدادي</span>
+                        <span class="block font-extrabold text-slate-800">لوجو سفراء المسيح</span>
+                        <span class="text-[10px] text-slate-500">شعار خدمة إعدادي</span>
                       </div>
                     </div>
-                    <label class="bg-royal-900 text-white font-bold px-2.5 py-1.5 rounded-xl cursor-pointer text-[10px]">
-                      تغيير
-                      <input type="file" accept="image/*" onchange="handleCustomLogoUpload(event, 'sofaraa')" class="hidden" />
-                    </label>
+                    <div class="flex items-center gap-1.5">
+                      <label class="bg-royal-50 text-royal-900 border border-royal-200 font-extrabold text-[10px] px-2.5 py-1.5 rounded-xl cursor-pointer">
+                        تغيير
+                        <input type="file" accept="image/*" onchange="handleCustomLogoUpload(event, 'sofaraa')" class="hidden" />
+                      </label>
+                      ${state.customLogos.sofaraa ? `<button type="button" onclick="resetCustomLogo('sofaraa')" class="text-[10px] font-bold text-crimson-700 px-2 py-1">افتراضي</button>` : ''}
+                    </div>
                   </div>
 
                   <div class="flex items-center justify-between gap-2">
                     <div class="flex items-center gap-2.5">
                       ${getPatronClassLogoSVG('prep1', 'w-12 h-12 shrink-0')}
                       <div>
-                        <span class="block font-extrabold text-slate-900">لوجو شفيع أولى إعدادي</span>
-                        <span class="text-[10px] text-slate-500">الشهيد مارجرجس</span>
+                        <span class="block font-extrabold text-slate-800">لوجو شفيع أولى إعدادي</span>
+                        <span class="text-[10px] text-slate-500">الشهيد العظيم مارجرجس</span>
                       </div>
                     </div>
-                    <label class="bg-royal-900 text-white font-bold px-2.5 py-1.5 rounded-xl cursor-pointer text-[10px]">
-                      تغيير
-                      <input type="file" accept="image/*" onchange="handleCustomLogoUpload(event, 'patronPrep1')" class="hidden" />
-                    </label>
+                    <div class="flex items-center gap-1.5">
+                      <label class="bg-royal-50 text-royal-900 border border-royal-200 font-extrabold text-[10px] px-2.5 py-1.5 rounded-xl cursor-pointer">
+                        تغيير
+                        <input type="file" accept="image/*" onchange="handleCustomLogoUpload(event, 'patronPrep1')" class="hidden" />
+                      </label>
+                      ${state.customLogos.patronPrep1 ? `<button type="button" onclick="resetCustomLogo('patronPrep1')" class="text-[10px] font-bold text-crimson-700 px-2 py-1">افتراضي</button>` : ''}
+                    </div>
                   </div>
                 </div>
               ` : ''}
@@ -3216,6 +3288,63 @@
           </div>
         </div>
       `;
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function resetCustomLogo(logoKey) {
+      state.customLogos[logoKey] = '';
+      saveState(true);
+      renderAdminControlPanelModal();
+      renderScreen();
+      showToast('تمت استعادة اللوجو الافتراضي ✅', 'info');
+    }
+
+    function parseFirebaseConfigInput(rawText) {
+      const keys = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'measurementId'];
+      const extracted = {};
+      keys.forEach(key => {
+        const regex = new RegExp(`["']?${key}["']?\\s*:\\s*["']([^"']+)["']`);
+        const match = rawText.match(regex);
+        if (match && match[1]) {
+          extracted[key] = match[1].trim();
+        }
+      });
+      return extracted;
+    }
+
+    function saveAndConnectFirebase() {
+      const raw = document.getElementById('firebase-config-textarea').value.trim();
+      if (!raw) {
+        showToast('من فضلك الصق كود firebaseConfig أولاً', 'warning');
+        return;
+      }
+
+      const cfg = parseFirebaseConfigInput(raw);
+      if (!cfg.apiKey || !cfg.projectId) {
+        showToast('لم يتم العثور على apiKey أو projectId في الكود المنسوخ', 'warning');
+        return;
+      }
+
+      localStorage.setItem(CLOUD_CONFIG_KEY, JSON.stringify(cfg));
+      if (window.FirebaseBridge) {
+        const res = window.FirebaseBridge.connect(cfg, applyRemoteSnapshot);
+        if (res.ok) {
+          showToast('جاري التحقق من الاتصال بقاعدة بيانات السحابة... ☁️', 'info');
+          renderAdminControlPanelModal();
+          if (window.lucide) lucide.createIcons();
+        } else {
+          showToast(`فشل الاتصال: ${res.error}`, 'warning');
+        }
+      }
+    }
+
+    function resetToDefaultFirebase() {
+      localStorage.removeItem(CLOUD_CONFIG_KEY);
+      if (window.FirebaseBridge) {
+        window.FirebaseBridge.connect(DEFAULT_FIREBASE_CONFIG, applyRemoteSnapshot);
+      }
+      showToast('تمت إعادة ضبط الإعدادات الافتراضية للمشروع ☁️', 'info');
+      renderAdminControlPanelModal();
       if (window.lucide) lucide.createIcons();
     }
 
@@ -3760,47 +3889,6 @@
       showToast('تم حذف حساب الخادم', 'info');
     }
 
-    function saveAndConnectFirebase() {
-      const raw = document.getElementById('firebase-config-textarea').value.trim();
-      if (!raw) {
-        showToast('من فضلك الصق كود firebaseConfig أولاً', 'warning');
-        return;
-      }
-      try {
-        let cleaned = raw;
-        const match = raw.match(/\{[\s\S]*\}/);
-        if (match) cleaned = match[0];
-        const jsonReady = cleaned.replace(/([{,]\s*)([a-zA-Z0-9_]+)\s*:/g, '$1"$2":').replace(/'/g, '"');
-        const cfg = JSON.parse(jsonReady);
-
-        localStorage.setItem(CLOUD_CONFIG_KEY, JSON.stringify(cfg));
-        if (window.FirebaseBridge) {
-          window.FirebaseBridge.connect(cfg, applyRemoteSnapshot).then(res => {
-            if (res.ok) {
-              saveState(true);
-              showToast('تم الاتصال بالسحابة ومزامنة البيانات! ☁️', 'success');
-              openAdminControlPanel('logos_cloud');
-            } else {
-              showToast(`فشل الاتصال: ${res.error}`, 'warning');
-            }
-          });
-        }
-      } catch (e) {
-        showToast('تأكد من صحة صيغة الكود المنسوخ من Firebase', 'warning');
-      }
-    }
-
-    function disconnectFirebase() {
-      localStorage.removeItem(CLOUD_CONFIG_KEY);
-      if (window.FirebaseBridge && window.FirebaseBridge.unsubscribe) {
-        window.FirebaseBridge.unsubscribe();
-        window.FirebaseBridge.isConnected = false;
-      }
-      window.updateCloudStatusUI(false);
-      showToast('تم فصل السحابة والعودة للتخزين المحلي', 'info');
-      openAdminControlPanel('logos_cloud');
-    }
-
     // ==========================================
     // 12. STUDENT PROFILE WITH DEDICATED LOGS (INFO | CONFESSION | BIBLE | MASTER LOG)
     // ==========================================
@@ -4307,6 +4395,12 @@
     window.addEventListener('DOMContentLoaded', () => {
       loadState();
       renderScreen();
+      window.bootFirebaseIfConfigured();
+
+      // Register Service Worker for PWA & Offline Support
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      }
     });
   </script>
 </body>
