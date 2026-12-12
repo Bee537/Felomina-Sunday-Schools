@@ -1,11 +1,10 @@
-const CACHE_NAME = 'haram-city-felomina-v1.6';
+const CACHE_NAME = 'haram-city-felomina-v2.1';
 const CORE_ASSETS = [
   './',
   './index.html',
   './manifest.json'
 ];
 
-// تثبيت ملف التشغيل وتخزين ملفات التطبيق الأساسية للعمل السريع
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS)).catch(() => {})
@@ -13,7 +12,6 @@ self.addEventListener('install', (event) => {
   self.skipWaiting();
 });
 
-// مسح أي كاش قديم بأثر رجعي لضمان وصول أي تحديث جديد للتطبيق لجميع الخدام فوراً
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
@@ -22,9 +20,6 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// استراتيجية ذكية:
-// - استثناء طلبات قاعدة بيانات Firebase الحية (لأن Firebase يدير طابور الأوفلاين الخاص به تلقائياً)
-// - تخزين ملفات التطبيق والصور والأيقونات تلقائياً لتعمل 100% أوفلاين عند ضعف الشبكة
 self.addEventListener('fetch', (event) => {
   const url = event.request.url;
 
